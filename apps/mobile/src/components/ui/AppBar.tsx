@@ -33,10 +33,16 @@ type MailMenu = NonNullable<HeaderBarButtonMailSearchToolbarItem["filterMenu"]>;
 function mailMenuItems(items: ReadonlyArray<AppBarMenuItem>): MailMenu["items"] {
   return items.map((item) =>
     "items" in item
-      ? { type: "submenu", title: item.title ?? "", items: mailMenuItems(item.items) }
+      ? {
+          type: "submenu",
+          title: item.title ?? "",
+          icon: item.icon ? { type: "sfSymbol", name: item.icon } : undefined,
+          items: mailMenuItems(item.items),
+        }
       : {
           type: "action",
           title: item.title,
+          icon: item.icon ? { type: "sfSymbol", name: item.icon } : undefined,
           state: item.selected ? "on" : "off",
           disabled: item.disabled,
           onPress: item.onPress,
@@ -123,7 +129,7 @@ export function AppBar(props: AppBarProps) {
   const visibleMenus: ReadonlyArray<AppBarMenu> = groupTrailing
     ? [
         {
-          title: gt("More actions"),
+          title: gt`More actions`,
           icon: "ellipsis",
           items: [
             ...(props.actions ?? []).map((action) => ({
@@ -211,6 +217,7 @@ export function AppBar(props: AppBarProps) {
                       ref: searchBarRef,
                       onChangeText: (event) => reportSearchText(event.nativeEvent.text),
                       onCancelButtonPress: () => reportSearchText(""),
+                      onSearchButtonPress: search.onSubmit,
                     },
               }
             : undefined),
@@ -220,7 +227,7 @@ export function AppBar(props: AppBarProps) {
         <Toolbar placement="left">
           <Toolbar.Button
             icon="xmark"
-            accessibilityLabel={props.closeAccessibilityLabel ?? gt("Close")}
+            accessibilityLabel={props.closeAccessibilityLabel ?? gt`Close`}
             onPress={props.onClose}
           />
         </Toolbar>
@@ -228,7 +235,7 @@ export function AppBar(props: AppBarProps) {
         <Toolbar placement="left">
           {rootBack ? (
             <ScreenHeaderButton
-              accessibilityLabel={gt("Back")}
+              accessibilityLabel={gt`Back`}
               icon="chevron.left"
               onPress={rootBack}
               separateBackground
@@ -246,8 +253,8 @@ export function AppBar(props: AppBarProps) {
           ) : null}
           {compose ? (
             <ScreenHeaderButton
-              accessibilityLabel={gt("New task")}
-              label={gt("New task")}
+              accessibilityLabel={gt`New task`}
+              label={gt`New task`}
               icon="square.and.pencil"
               onPress={compose}
               separateBackground
@@ -306,7 +313,7 @@ export function AppBar(props: AppBarProps) {
           ) : null}
           {closeInspector ? (
             <ScreenHeaderButton
-              accessibilityLabel={gt("Close inspector")}
+              accessibilityLabel={gt`Close inspector`}
               icon="xmark"
               onPress={closeInspector}
               separateBackground

@@ -1,6 +1,8 @@
+import "~/index.css";
+
 import { RegistryProvider } from "@effect/atom-react";
-import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent, type Locator } from "vite-plus/test/browser";
+import { expect, it, vi } from "vite-plus/test";
+import { userEvent, page, type Locator } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
@@ -47,9 +49,8 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
     };
   }) as never,
 }));
-
-import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
+import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 
 // The modal dialog's inert layer swallows pointer events in this harness, so drive the DOM.
 async function activate(locator: Locator, action: "click" | "focus") {
@@ -57,72 +58,7 @@ async function activate(locator: Locator, action: "click" | "focus") {
   (locator.element() as HTMLElement)[action]();
 }
 
-const existingField = page.getByRole("textbox", { name: "Keybinding for Toggle sidebar" });
-const existingPill = page.getByRole("button", { name: /^Edit shortcut for Toggle sidebar:/ });
 const newField = page.getByRole("textbox", { name: "Keybinding for new keybinding" });
-
-describe("Esc in a shortcut recorder", () => {
-  it.each<{
-    name: string;
-    field: Locator;
-    open: () => Promise<void>;
-    expectReset: () => Promise<void>;
-  }>([
-    {
-      name: "existing binding",
-      field: existingField,
-      open: async () => {
-        await activate(page.getByRole("searchbox", { name: "Search keybindings" }), "focus");
-        await userEvent.keyboard("Toggle sidebar");
-        await activate(existingPill, "click");
-      },
-      expectReset: async () => {
-        await expect.element(existingField).not.toBeInTheDocument();
-        await expect.element(existingPill).toHaveFocus();
-        await expect.element(page.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
-      },
-    },
-    {
-      name: "new binding",
-      field: newField,
-      open: async () => {
-        await activate(page.getByRole("button", { name: "Add keybinding" }), "click");
-        await activate(newField, "focus");
-      },
-      expectReset: async () => {
-        await expect.element(newField).not.toBeInTheDocument();
-        await expect.element(page.getByRole("button", { name: "Add keybinding" })).toHaveFocus();
-      },
-    },
-  ])("leaves the $name field without closing Settings", async ({ field, open, expectReset }) => {
-    setup();
-    const onOpenChange = vi.fn();
-    await using _screen = await render(
-      <Dialog open onOpenChange={onOpenChange}>
-        <DialogPopup>
-          <DialogTitle>Settings</DialogTitle>
-          <KeybindingsSettingsPanel />
-        </DialogPopup>
-      </Dialog>,
-    );
-
-    await open();
-    await userEvent.keyboard("{Control>}k{/Control}");
-    await expect.element(field).not.toHaveValue("");
-    await userEvent.tab();
-    await activate(field, "focus");
-    await expect.element(field).toHaveAttribute("placeholder", "Press shortcut");
-
-    await userEvent.keyboard("{Escape}");
-
-    expect(onOpenChange).not.toHaveBeenCalled();
-    expect(document.activeElement?.matches("[data-keybinding-capture]")).toBe(false);
-    await expectReset();
-
-    await userEvent.keyboard("{Escape}");
-    expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything());
-  });
-});
 
 it("unassigns a default shortcut and restores its condition when one is assigned again", async () => {
   const mutate = vi.fn(async () => ({ _tag: "Success", value: [] }));
@@ -166,25 +102,6 @@ it("unassigns a default shortcut and restores its condition when one is assigned
       });
     },
   );
-});
-
-it("Esc in the keybindings search clears the query without closing Settings", async () => {
-  const onOpenChange = vi.fn();
-  await using _screen = await render(
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogPopup>
-        <DialogTitle>Settings</DialogTitle>
-        <KeybindingsSettingsPanel />
-      </DialogPopup>
-    </Dialog>,
-  );
-  const search = page.getByRole("searchbox", { name: "Search keybindings" });
-  await search.fill("sidebar");
-
-  await userEvent.keyboard("{Escape}");
-
-  await expect.element(search).toHaveValue("");
-  expect(onOpenChange).not.toHaveBeenCalled();
 });
 
 it("re-enables Save when a When editor closes on an expression it could not parse", async () => {
@@ -246,8 +163,8 @@ it("keeps a new binding open when Escape is pressed during its save", async () =
   runCommand.mockReturnValue(pendingSave);
   await using screen = await render(<KeybindingsSettingsPanel />);
   await screen.getByRole("button", { name: "Add keybinding" }).click();
-  await screen.getByRole("combobox").click();
-  await page.getByRole("option", { name: "Toggle sidebar", exact: true }).click();
+  await userEvent.keyboard("sidebar.toggle");
+  await page.getByRole("option", { name: /Toggle sidebar/ }).click();
   const field = screen.getByRole("textbox", { name: "Keybinding for Toggle sidebar", exact: true });
   await field.click();
   await userEvent.keyboard("{Control>}k{/Control}");

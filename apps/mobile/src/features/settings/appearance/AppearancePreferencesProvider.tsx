@@ -7,7 +7,9 @@ import {
   type AndroidNavigationStyle,
 } from "../../../lib/androidNavigationStyle";
 
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
+import { DEFAULT_CLIENT_SETTINGS, type SurfaceStyle } from "@t3tools/contracts/settings";
+import { resolveMobileSurfaceStyleTokens } from "@t3tools/shared/mobileSurfaceStyle";
 import { Atom, AsyncResult } from "effect/reactivity";
 
 import { ScopedTheme, ScopedVariables, Uniwind } from "uniwind";
@@ -17,8 +19,18 @@ import {
   resolveAppearancePreferences,
   type ResolvedAppearance,
 } from "../../../lib/appearancePreferences";
+import {
+  MOBILE_FONT_FAMILIES,
+  MOBILE_MONO_FONT_FAMILIES,
+  resolveMobileFontId,
+  resolveMobileMonoFontId,
+  type MobileFontFamilies,
+  type MobileFontId,
+  type MobileMonoFontId,
+} from "../../../lib/fontFamilies";
 import { appAtomRegistry } from "../../../state/atom-registry";
-import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
+import { useAtomCommand } from "../../../state/use-atom-command";
 import type { Preferences } from "../../../persistence/mobile-preferences";
 import {
   isSystemColorsAvailable,
@@ -49,6 +61,9 @@ interface AppearancePreferencesContextValue {
   readonly themeId: MobileThemeId;
   readonly themeIds: MobileThemeIds;
   readonly themeMode: MobileThemeMode;
+  readonly surfaceStyle: SurfaceStyle;
+  readonly surfaceTokens: ReturnType<typeof resolveMobileSurfaceStyleTokens>;
+  readonly setSurfaceStyle: (value: SurfaceStyle) => void;
   readonly androidNavigationStyle: AndroidNavigationStyle;
   readonly setAndroidNavigationStyle: (value: AndroidNavigationStyle) => void;
   readonly themeAppearance: MobileThemeAppearance;
@@ -67,6 +82,12 @@ interface AppearancePreferencesContextValue {
   readonly setThemeIdForBothAppearances: (value: MobileThemeId) => void;
   readonly setThemeMode: (value: MobileThemeMode) => void;
   readonly setBaseFontSize: (value: number) => void;
+  readonly fontId: MobileFontId;
+  readonly fontFamilies: MobileFontFamilies;
+  readonly setFontId: (value: MobileFontId) => void;
+  readonly monoFontId: MobileMonoFontId;
+  readonly monoFontFamily: string;
+  readonly setMonoFontId: (value: MobileMonoFontId) => void;
   readonly setTerminalFontSize: (value: number | null) => void;
   readonly setCodeFontSize: (value: number | null) => void;
   readonly setCodeWordBreak: (value: boolean) => void;
@@ -128,6 +149,8 @@ export function resolveThemeAppearance(stored: Preferences | null): MobileThemeA
 function runtimeStateFor(stored: Preferences | null): MobileThemeRuntimeState {
   return {
     baseFontSize: resolveAppearancePreferences(stored).baseFontSize,
+    fontId: resolveMobileFontId(stored?.fontId),
+    monoFontId: resolveMobileMonoFontId(stored?.monoFontId),
     themeMode: normalizeMobileThemeMode(stored?.themeMode),
     themeAppearance: resolveThemeAppearance(stored),
   };
@@ -139,6 +162,8 @@ const themeRuntimeStateAtom = Atom.make((get) =>
   Atom.withEquality(
     (left: MobileThemeRuntimeState, right: MobileThemeRuntimeState) =>
       left.baseFontSize === right.baseFontSize &&
+      left.fontId === right.fontId &&
+      left.monoFontId === right.monoFontId &&
       left.themeMode === right.themeMode &&
       left.themeAppearance === right.themeAppearance,
   ),
@@ -187,7 +212,7 @@ export function installAppearanceRuntime(): () => void {
 
 export function AppearancePreferencesProvider(props: { readonly children: ReactNode }) {
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
-  const savePreferences = useAtomSet(updateMobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value
@@ -211,11 +236,17 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const themeId = themeIds[themeAppearance];
   const systemColorsActive = themeId === "material-you" && isSystemColorsAvailable;
   const systemColorPalettes = useAtomValue(systemColorPalettesAtom);
-  const themeVariablesByAppearance = resolveThemeVariablesByAppearance(
-    themeIds,
-    systemColorPalettes,
+  const themeVariablesByAppearance = useMemo(
+    () => resolveThemeVariablesByAppearance(themeIds, systemColorPalettes),
+    [themeIds, systemColorPalettes],
   );
   const themeVariables = themeVariablesByAppearance[themeAppearance];
+  const surfaceStyle = storedPreferences?.surfaceStyle ?? DEFAULT_CLIENT_SETTINGS.surfaceStyle;
+  const surfaceTokens = resolveMobileSurfaceStyleTokens(
+    surfaceStyle,
+    themeVariables,
+    themeAppearance === "dark",
+  );
   const activeThemeName = getMobileUniwindThemeName(themeId, themeAppearance);
   const { baseFontSize, codeFontSize, codeWordBreak, terminalFontSize } = preferences;
   const appearance = useMemo(
@@ -224,12 +255,16 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   );
   const isReady = AsyncResult.isSuccess(preferencesResult);
   const updatePreferences = (patch: Partial<Preferences>) => {
-    startTransition(() => savePreferences(patch));
+    startTransition(() => {
+      void savePreferences(patch);
+    });
   };
 
   const updateThemePreferences = (patch: Partial<Preferences>) => {
-    savePreferences(patch);
+    void savePreferences(patch);
   };
+
+  const setSurfaceStyle = (value: SurfaceStyle) => updateThemePreferences({ surfaceStyle: value });
 
   const setThemeIdForAppearance = (appearance: MobileThemeAppearance, value: MobileThemeId) => {
     // Read at call time: a second pick before the next render must build on
@@ -277,6 +312,18 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     updatePreferences({ baseFontSize: value });
   };
 
+  const fontId = resolveMobileFontId(storedPreferences?.fontId);
+  const setFontId = (value: MobileFontId) => {
+    applyThemeRuntime({ ...currentRuntimeState(), fontId: value });
+    updatePreferences({ fontId: value });
+  };
+
+  const monoFontId = resolveMobileMonoFontId(storedPreferences?.monoFontId);
+  const setMonoFontId = (value: MobileMonoFontId) => {
+    applyThemeRuntime({ ...currentRuntimeState(), monoFontId: value });
+    updatePreferences({ monoFontId: value });
+  };
+
   const setTerminalFontSize = (value: number | null) => {
     updatePreferences({ terminalFontSize: value });
   };
@@ -299,6 +346,9 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeId,
       themeIds,
       themeMode,
+      surfaceStyle,
+      surfaceTokens,
+      setSurfaceStyle,
       androidNavigationStyle,
       setAndroidNavigationStyle,
       themeAppearance,
@@ -312,6 +362,12 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setThemeIdForBothAppearances,
       setThemeMode,
       setBaseFontSize,
+      fontId,
+      fontFamilies: MOBILE_FONT_FAMILIES[fontId],
+      setFontId,
+      monoFontId,
+      monoFontFamily: MOBILE_MONO_FONT_FAMILIES[monoFontId],
+      setMonoFontId,
       setTerminalFontSize,
       setCodeFontSize,
       setCodeWordBreak,
@@ -323,6 +379,9 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeId,
       themeIds,
       themeMode,
+      surfaceStyle,
+      surfaceTokens,
+      setSurfaceStyle,
       androidNavigationStyle,
       setAndroidNavigationStyle,
       themeAppearance,
@@ -335,6 +394,10 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       setThemeIdForBothAppearances,
       setThemeMode,
       setBaseFontSize,
+      fontId,
+      setFontId,
+      monoFontId,
+      setMonoFontId,
       setTerminalFontSize,
       setCodeFontSize,
       setCodeWordBreak,

@@ -10,12 +10,13 @@ import {
   ComboboxPopup,
   ComboboxTrigger,
 } from "../ui/combobox";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { PullRequestPeopleGhost } from "./PullRequestGhosts";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function PullRequestCandidatePicker<T>({
   icon,
   label,
+  text,
   allowed,
   disabledReason,
   open,
@@ -40,6 +41,8 @@ export function PullRequestCandidatePicker<T>({
 }: {
   icon: ReactNode;
   label: string;
+  /** Written beside the icon where nothing is picked yet, so the empty row says what it adds. */
+  text?: string | undefined;
   allowed: boolean;
   disabledReason: string;
   open: boolean;
@@ -67,25 +70,32 @@ export function PullRequestCandidatePicker<T>({
   footer?: ReactNode;
   children: (candidate: T) => ReactNode;
 }) {
-  if (!allowed) {
-    return (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button size="icon-xs" variant="ghost" aria-disabled="true" aria-label={label}>
-              {icon}
-            </Button>
-          }
-        />
-        <TooltipPopup side="bottom">{disabledReason}</TooltipPopup>
-      </Tooltip>
+  const trigger = (disabled: boolean) =>
+    text === undefined ? (
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        aria-disabled={disabled || undefined}
+        aria-label={label}
+      >
+        {icon}
+      </Button>
+    ) : (
+      <Button size="xs" variant="ghost-muted" aria-disabled={disabled || undefined}>
+        {icon}
+        {text}
+      </Button>
     );
+
+  if (!allowed) {
+    return <SharedTooltipTrigger render={trigger(true)} label={disabledReason} side="bottom" />;
   }
 
   const keys = candidates.map(candidateKey);
 
   return (
     <Combobox
+      modal
       items={keys}
       filteredItems={keys}
       filter={null}
@@ -105,13 +115,7 @@ export function PullRequestCandidatePicker<T>({
         onOpenChange(nextOpen);
       }}
     >
-      <ComboboxTrigger
-        render={
-          <Button size="icon-xs" variant="ghost" aria-label={label}>
-            {icon}
-          </Button>
-        }
-      />
+      <ComboboxTrigger render={trigger(false)} />
       <ComboboxPopup
         align="start"
         side="bottom"
@@ -123,7 +127,7 @@ export function PullRequestCandidatePicker<T>({
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
         />
-        <ComboboxList className="max-h-72">
+        <ComboboxList scrollAreaClassName="max-h-72">
           {isPending ? (
             <PullRequestPeopleGhost rows={4} />
           ) : error !== null ? (

@@ -3,7 +3,12 @@ import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { useDiffPanelStore } from "../diffPanelStore";
-import { fileSurface, selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import {
+  fileSurface,
+  isPreviewFileSurface,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { createLayoutNewTabContent } from "./layoutActions";
 import { useLayoutBehaviorStore } from "./layoutBehavior";
@@ -394,5 +399,89 @@ describe("layout drops of a thread's surfaces", () => {
 
     expect(useLayoutStore.getState().layout).toBe(closed);
     expect(panel().surfaces).toEqual([]);
+  });
+});
+
+describe("layout drops of multi-selected tabs", () => {
+  it("reorders, moves and splits selected tabs together in pane order", () => {
+    using fixture = setup();
+    const { chatPaneId } = fixture;
+    const store = useLayoutStore.getState();
+    store.openTab({ kind: "issues" }, { placement: "active-pane", position: "end" });
+    store.openTab({ kind: "pull-requests" }, { placement: "active-pane", position: "end" });
+    store.openTab({ kind: "workflows" }, { placement: "active-pane", position: "end" });
+    const paneTabs = () =>
+      useLayoutStore.getState().layout.workspaces[0]!.columns[0]!.panes[0]!.tabs;
+    const [chatTab, issuesTab, prsTab, workflowsTab] = paneTabs();
+    store.focusTab(chatTab!.id);
+
+    const reorderSource: LayoutDragSource = {
+      kind: "tab",
+      tabId: issuesTab!.id,
+      tabIds: [chatTab!.id, issuesTab!.id],
+    };
+    expect(
+      isLayoutDropUseful(useLayoutStore.getState().layout, reorderSource, {
+        kind: "into",
+        paneId: chatPaneId,
+        index: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isLayoutDropUseful(useLayoutStore.getState().layout, reorderSource, {
+        kind: "into",
+        paneId: chatPaneId,
+        index: 2,
+      }),
+    ).toBe(true);
+    expect(commitLayoutDrop(reorderSource, { kind: "into", paneId: chatPaneId, index: 2 })).toBe(
+      true,
+    );
+    expect(paneTabs().map((tab) => tab.id)).toEqual([
+      prsTab!.id,
+      workflowsTab!.id,
+      chatTab!.id,
+      issuesTab!.id,
+    ]);
+    // Same-pane reorder keeps the active tab unchanged.
+    expect(selectFocusedTab(useLayoutStore.getState().layout)?.id).toBe(chatTab!.id);
+
+    // Splitting with the selected pair puts both in the new column together.
+    expect(
+      commitLayoutDrop(reorderSource, { kind: "side", paneId: chatPaneId, side: "right" }),
+    ).toBe(true);
+    const columns = useLayoutStore.getState().layout.workspaces[0]!.columns;
+    expect(columns).toHaveLength(2);
+    expect(columns[0]!.panes[0]!.tabs.map((tab) => tab.id)).toEqual([prsTab!.id, workflowsTab!.id]);
+    expect(columns[1]!.panes[0]!.tabs.map((tab) => tab.id)).toEqual([chatTab!.id, issuesTab!.id]);
+  });
+
+  it("promotes a preview file tab to permanent when dragged to reorder or split", () => {
+    using fixture = setup();
+    const { chatPaneId } = fixture;
+    const panelsBefore = useRightPanelStore.getState();
+    using _restore = { [Symbol.dispose]: () => useRightPanelStore.setState(panelsBefore) };
+    useRightPanelStore.setState({ byThreadKey: {} });
+    useRightPanelStore.getState().openFile(threadRef, "src/preview.ts", undefined, "preview");
+    const store = useLayoutStore.getState();
+    store.openTab(
+      { kind: "surface", threadRef, surfaceId: "file:src/preview.ts" },
+      { placement: "active-pane", position: "end" },
+    );
+    const previewTab = findLayoutTab(
+      useLayoutStore.getState().layout,
+      (tab) => tab.content.kind === "surface" && tab.content.surfaceId === "file:src/preview.ts",
+    )!;
+    const readSurface = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef).surfaces[0];
+    expect(isPreviewFileSurface(readSurface()!)).toBe(true);
+
+    expect(
+      commitLayoutDrop(
+        { kind: "tab", tabId: previewTab.tab.id },
+        { kind: "into", paneId: chatPaneId, index: 0 },
+      ),
+    ).toBe(true);
+    expect(isPreviewFileSurface(readSurface()!)).toBe(false);
   });
 });

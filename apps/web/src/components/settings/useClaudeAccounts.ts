@@ -91,10 +91,7 @@ export type ClaudeAccountSwitchOutcome =
 
 function switchConfirmText(name: string): string {
   return m(
-    msg(
-      'Switch this Claude setup to "{name}"? Switching stops running Claude turns on this setup, in every chat that uses it. Queued messages wait and send on the new account. Send "continue" to pick a stopped turn up.',
-      { name },
-    ),
+    msg`Switch this Claude setup to "${{ name }}"? Switching stops running Claude turns on this setup, in every chat that uses it. Queued messages wait and send on the new account. Send "continue" to pick a stopped turn up.`,
   );
 }
 

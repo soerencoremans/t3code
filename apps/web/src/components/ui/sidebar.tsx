@@ -36,7 +36,7 @@ const SIDEBAR_WIDTH = "16rem";
 const SIDEBAR_WIDTH_MOBILE = "calc(100vw - var(--spacing) * 3)";
 const SIDEBAR_WIDTH_ICON = "3rem";
 const SIDEBAR_RESIZE_DEFAULT_MIN_WIDTH = 16 * 16;
-const SIDEBAR_TITLEBAR_CONTROL_SIZE = "max-sm:[--workspace-titlebar-control-size:--spacing(8)]";
+const SIDEBAR_COLLAPSE_DRAG_RATIO = 0.75;
 
 type SidebarContextProps = {
   state: ResponsiveSidebarState;
@@ -53,6 +53,7 @@ type SidebarContextProps = {
 };
 
 type SidebarResizableOptions = {
+  collapseOnResize?: boolean;
   maxWidth?: number;
   minWidth?: number;
   onResize?: (width: number) => void;
@@ -68,6 +69,7 @@ type SidebarResizableOptions = {
 };
 
 type SidebarResolvedResizableOptions = {
+  collapseOnResize: boolean;
   maxWidth: number;
   minWidth: number;
   onResize?: (width: number) => void;
@@ -87,13 +89,26 @@ type SidebarInstanceContextProps = {
   side: "left" | "right";
 };
 
+type SidebarMobileContextProps = Pick<SidebarContextProps, "isMobile" | "setOpenMobile">;
+
 const SidebarContext = React.createContext<SidebarContextProps | null>(null);
+// Unchanged by open and close, so the thread list does not re-render every row on each toggle.
+const SidebarMobileContext = React.createContext<SidebarMobileContextProps | null>(null);
 const SidebarInstanceContext = React.createContext<SidebarInstanceContextProps | null>(null);
 
 function useSidebar() {
   const context = React.use(SidebarContext);
   if (!context) {
     throw new Error("useSidebar must be used within a SidebarProvider.");
+  }
+
+  return context;
+}
+
+function useSidebarMobile() {
+  const context = React.use(SidebarMobileContext);
+  if (!context) {
+    throw new Error("useSidebarMobile must be used within a SidebarProvider.");
   }
 
   return context;
@@ -236,30 +251,29 @@ function SidebarProvider({
     toggleSidebar: store.toggle,
     onCollapse: store.onCollapse,
   };
+  const mobileContextValue = { isMobile, setOpenMobile: store.setOpenMobile };
 
   return (
     <SidebarContext value={contextValue}>
-      <div
-        className={cn(
-          "group/sidebar-wrapper flex min-h-svh w-full",
-          SIDEBAR_TITLEBAR_CONTROL_SIZE,
-          className,
-        )}
-        data-sidebar-state={state}
-        data-slot="sidebar-wrapper"
-        style={
-          {
-            "--sidebar-width": SIDEBAR_WIDTH,
-            "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
-            "--workspace-titlebar-content-left":
-              "calc(var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap))",
-            ...style,
-          } as React.CSSProperties
-        }
-        {...props}
-      >
-        {children}
-      </div>
+      <SidebarMobileContext value={mobileContextValue}>
+        <div
+          className={cn("group/sidebar-wrapper flex min-h-svh w-full", className)}
+          data-sidebar-state={state}
+          data-slot="sidebar-wrapper"
+          style={
+            {
+              "--sidebar-width": SIDEBAR_WIDTH,
+              "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
+              "--workspace-titlebar-content-left":
+                "calc(var(--workspace-controls-left) + var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap))",
+              ...style,
+            } as React.CSSProperties
+          }
+          {...props}
+        >
+          {children}
+        </div>
+      </SidebarMobileContext>
     </SidebarContext>
   );
 }
@@ -279,6 +293,7 @@ function resolveSidebarResizable({
 
   const options = typeof resizable === "boolean" ? {} : resizable;
   return {
+    collapseOnResize: options.collapseOnResize ?? false,
     maxWidth: options.maxWidth ?? Number.POSITIVE_INFINITY,
     minWidth: options.minWidth ?? SIDEBAR_RESIZE_DEFAULT_MIN_WIDTH,
     storageKey: options.storageKey ?? null,
@@ -361,7 +376,7 @@ function Sidebar({
             }
           >
             <SheetHeader className="sr-only">
-              <SheetTitle>{props["aria-label"] ?? gt("Sidebar")}</SheetTitle>
+              <SheetTitle>{props["aria-label"] ?? gt`Sidebar`}</SheetTitle>
               <SheetDescription>
                 <T>Displays the mobile sidebar.</T>
               </SheetDescription>
@@ -369,7 +384,6 @@ function Sidebar({
             <div
               className={cn(
                 "flex h-full w-full flex-col pb-safe pt-safe",
-                SIDEBAR_TITLEBAR_CONTROL_SIZE,
                 side === "left" ? "pl-safe" : "pr-safe",
               )}
               {...props}
@@ -434,6 +448,9 @@ function Sidebar({
           </div>
         </div>
       </div>
+      {offcanvasCollapsed && side === "left" && resolvedResizable?.collapseOnResize && (
+        <SidebarRestoreHandle options={resolvedResizable} />
+      )}
     </SidebarInstanceContext>
   );
 }
@@ -493,6 +510,110 @@ function clampSidebarWidth(width: number, options: SidebarResolvedResizableOptio
   return Math.max(options.minWidth, Math.min(width, options.maxWidth));
 }
 
+function commitSidebarWidth(
+  wrapper: HTMLElement,
+  options: SidebarResolvedResizableOptions,
+  width: number,
+) {
+  wrapper.style.setProperty("--sidebar-width", `${width}px`);
+  if (options.storageKey) {
+    try {
+      setLocalStorageItem(options.storageKey, width, Schema.Finite);
+    } catch (error) {
+      console.error("Could not persist sidebar width.", error);
+    }
+  }
+  options.onResize?.(width);
+}
+
+function SidebarRestoreHandle({ options }: { options: SidebarResolvedResizableOptions }) {
+  const { setOpen } = useSidebar();
+  const gt = useGT();
+  const [near, setNear] = React.useState(false);
+  const suppressClick = React.useRef(false);
+  const resize = useResizeDrag<HTMLButtonElement>((event) => {
+    if (event.pointerType !== "mouse") return null;
+    const wrapper = event.currentTarget.closest<HTMLElement>('[data-slot="sidebar-wrapper"]');
+    const sidebar = wrapper?.querySelector<HTMLElement>('[data-slot="sidebar"][data-side="left"]');
+    const container = sidebar?.querySelector<HTMLElement>('[data-slot="sidebar-container"]');
+    const gap = sidebar?.querySelector<HTMLElement>('[data-slot="sidebar-gap"]');
+    if (!wrapper || !container || !gap) return null;
+    let restorePending = false;
+    wrapper.dataset.sidebarDragState = "collapsed";
+    return {
+      width: 0,
+      edge: "right",
+      bounds: { min: 0, max: options.maxWidth },
+      cancelOnInterrupt: true,
+      resize(nextWidth) {
+        const shouldRestore = nextWidth >= 48;
+        if (shouldRestore !== restorePending) {
+          restorePending = shouldRestore;
+          wrapper.dataset.sidebarDragState = restorePending ? "expanded" : "collapsed";
+        }
+        const width = clampSidebarWidth(nextWidth, options);
+        container.style.left = restorePending ? "0px" : `${-width}px`;
+        for (const element of [container, gap]) {
+          element.style.width = `${restorePending || element === container ? width : 0}px`;
+          element.style.transitionDuration = "0ms";
+        }
+        return width;
+      },
+      finish(width, moved) {
+        suppressClick.current = moved;
+        if (moved && restorePending) {
+          commitSidebarWidth(wrapper, options, width);
+          setOpen(true);
+        }
+      },
+      cleanup() {
+        delete wrapper.dataset.sidebarDragState;
+        container.style.removeProperty("left");
+        for (const element of [container, gap]) {
+          element.style.removeProperty("width");
+          element.style.removeProperty("transition-duration");
+        }
+      },
+    };
+  });
+  const { ref: handleRef, ...drag } = resize;
+  return (
+    <div
+      className="fixed top-1/2 left-[8px] z-41 h-16 w-[16px] -translate-y-1/2 [-webkit-app-region:no-drag]"
+      data-slot="sidebar-restore-edge"
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setNear(true);
+      }}
+      onPointerLeave={() => setNear(false)}
+    >
+      <button
+        aria-label={gt`Show sidebar`}
+        className={cn(
+          "absolute inset-0 cursor-e-resize before:absolute before:inset-y-0 before:left-0 before:w-1/2 before:rounded-row before:bg-sidebar-border",
+          !near && "opacity-0",
+        )}
+        data-slot="sidebar-restore-handle"
+        tabIndex={-1}
+        type="button"
+        ref={handleRef}
+        onPointerDown={drag.onPointerDown}
+        onPointerMove={drag.onPointerMove}
+        onPointerUp={drag.onPointerUp}
+        onPointerCancel={drag.onPointerCancel}
+        onLostPointerCapture={drag.onLostPointerCapture}
+        onClick={(event) => {
+          if (suppressClick.current) {
+            suppressClick.current = false;
+            return;
+          }
+          if (event.detail !== 0 && !near) return;
+          setOpen(true);
+        }}
+      />
+    </div>
+  );
+}
+
 function SidebarRail({
   className,
   onClick,
@@ -503,14 +624,14 @@ function SidebarRail({
   onPointerUp,
   ...props
 }: React.ComponentProps<"button">) {
-  const { open, toggleSidebar, onCollapse } = useSidebar();
+  const { open, setOpen, toggleSidebar, onCollapse } = useSidebar();
   const gt = useGT();
   const sidebarInstance = React.use(SidebarInstanceContext);
   const suppressClickRef = React.useRef(false);
   const resolvedResizable = sidebarInstance?.resizable ?? null;
   const canResize = resolvedResizable !== null && open;
-  const railLabel = canResize ? gt("Resize Sidebar") : gt("Toggle Sidebar");
-  const railTitle = canResize ? gt("Drag to resize sidebar") : gt("Toggle Sidebar");
+  const railLabel = canResize ? gt`Resize Sidebar` : gt`Toggle Sidebar`;
+  const railTitle = canResize ? gt`Drag to resize sidebar` : gt`Toggle Sidebar`;
   const resize = useResizeDrag<HTMLButtonElement>((event) => {
     const options = resolvedResizable;
     if (!options || !open) return null;
@@ -523,6 +644,9 @@ function SidebarRail({
     if (!wrapper || !sidebarRoot || !sidebarContainer) return null;
 
     const side = sidebarInstance?.side ?? "left";
+    const canCollapse = open && side === "left" && options.collapseOnResize;
+    let collapsePending = false;
+    if (canCollapse) wrapper.dataset.sidebarDragState = "expanded";
     let width = clampSidebarWidth(sidebarContainer.getBoundingClientRect().width, options);
     // Write width only to gap/container during drag; inherited --sidebar-width restyles the whole app, so
     // update it at commit.
@@ -532,8 +656,13 @@ function SidebarRail({
     ].filter((element): element is HTMLElement => element !== null);
     const setTargetWidth = (value: number) => {
       widthTargets.forEach((element) => {
-        element.style.setProperty("width", `${value}px`);
+        element.style.setProperty(
+          "width",
+          `${collapsePending && element !== sidebarContainer ? 0 : value}px`,
+        );
       });
+      // Match the offcanvas left offset so releasing a drag cannot restart the slide.
+      if (canCollapse) sidebarContainer.style.left = collapsePending ? `${-value}px` : "0px";
     };
     widthTargets.forEach((element) => {
       element.style.setProperty("transition-duration", "0ms");
@@ -544,7 +673,14 @@ function SidebarRail({
       width,
       edge: side === "left" ? "right" : "left",
       bounds: { min: options.minWidth, max: options.maxWidth },
-      resize(nextWidth) {
+      cancelOnInterrupt: canCollapse,
+      resize(nextWidth, rawWidth) {
+        const shouldCollapse =
+          canCollapse && rawWidth < options.minWidth * (1 - SIDEBAR_COLLAPSE_DRAG_RATIO);
+        if (shouldCollapse !== collapsePending) {
+          collapsePending = shouldCollapse;
+          wrapper.dataset.sidebarDragState = collapsePending ? "collapsed" : "expanded";
+        }
         const accepted =
           options.shouldAcceptWidth?.({
             currentWidth: width,
@@ -555,24 +691,21 @@ function SidebarRail({
             wrapper,
           }) ?? true;
         if (accepted) {
-          setTargetWidth(nextWidth);
           width = nextWidth;
         }
+        setTargetWidth(width);
         return width;
       },
       finish(finalWidth, moved) {
-        wrapper.style.setProperty("--sidebar-width", `${finalWidth}px`);
         suppressClickRef.current = moved;
-        if (options.storageKey) {
-          try {
-            setLocalStorageItem(options.storageKey, finalWidth, Schema.Finite);
-          } catch (error) {
-            console.error("Could not persist sidebar width.", error);
-          }
-        }
-        options.onResize?.(finalWidth);
+        commitSidebarWidth(wrapper, options, finalWidth);
+        if (moved && collapsePending) setOpen(false);
       },
       cleanup() {
+        if (canCollapse) {
+          delete wrapper.dataset.sidebarDragState;
+          sidebarContainer.style.removeProperty("left");
+        }
         widthTargets.forEach((element) => {
           element.style.removeProperty("width");
           element.style.removeProperty("transition-duration");
@@ -610,61 +743,65 @@ function SidebarRail({
     toggleSidebar();
   };
 
+  const rail = (
+    <button
+      aria-label={railLabel}
+      className={cn(
+        /* A collapsed offcanvas rail overlaps the native scrollbar on Windows and Linux. */
+        "-translate-x-1/2 group-data-[side=left]:-right-4 absolute inset-y-0 z-20 hidden w-4 after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] hover:after:bg-sidebar-border group-data-[side=right]:left-0 sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
+        "[[data-panel-animations=true]_&]:transition-all [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
+        "touch-none",
+        canResize
+          ? "cursor-col-resize"
+          : "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize [[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
+        "group-data-[collapsible=offcanvas]:translate-x-0 hover:group-data-[collapsible=offcanvas]:bg-sidebar group-data-[collapsible=offcanvas]:after:left-full",
+        "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
+        "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
+        className,
+      )}
+      data-sidebar="rail"
+      data-slot="sidebar-rail"
+      onClick={handleClick}
+      onLostPointerCapture={(event) => {
+        onLostPointerCapture?.(event);
+        if (!event.defaultPrevented) resize.onLostPointerCapture(event);
+      }}
+      onPointerCancel={(event) => {
+        onPointerCancel?.(event);
+        if (!event.defaultPrevented) resize.onPointerCancel(event);
+      }}
+      onPointerDown={(event) => {
+        onPointerDown?.(event);
+        if (!event.defaultPrevented) resize.onPointerDown(event);
+      }}
+      onPointerMove={(event) => {
+        onPointerMove?.(event);
+        if (!event.defaultPrevented) resize.onPointerMove(event);
+      }}
+      onPointerUp={(event) => {
+        onPointerUp?.(event);
+        if (!event.defaultPrevented) resize.onPointerUp(event);
+      }}
+      ref={railRef}
+      tabIndex={-1}
+      type="button"
+      {...props}
+    />
+  );
+  if (canResize && resolvedResizable.collapseOnResize) return rail;
+
   // The rail spans the sidebar's full height, so the tip follows the pointer
   // instead of floating at the rail's vertical middle.
   return (
     <Tooltip trackCursorAxis="y">
-      <TooltipTrigger
-        render={
-          <button
-            aria-label={railLabel}
-            className={cn(
-              /* A collapsed offcanvas rail overlaps the native scrollbar on Windows and Linux. */
-              "-translate-x-1/2 group-data-[side=left]:-right-4 absolute inset-y-0 z-20 hidden w-4 after:absolute after:inset-y-0 after:left-1/2 after:w-[2px] hover:after:bg-sidebar-border group-data-[side=right]:left-0 sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
-              "[[data-panel-animations=true]_&]:transition-all [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
-              "touch-none",
-              canResize
-                ? "cursor-col-resize"
-                : "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize [[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize",
-              "group-data-[collapsible=offcanvas]:translate-x-0 hover:group-data-[collapsible=offcanvas]:bg-sidebar group-data-[collapsible=offcanvas]:after:left-full",
-              "[[data-side=left][data-collapsible=offcanvas]_&]:-right-2",
-              "[[data-side=right][data-collapsible=offcanvas]_&]:-left-2",
-              className,
-            )}
-            data-sidebar="rail"
-            data-slot="sidebar-rail"
-            onClick={handleClick}
-            onLostPointerCapture={(event) => {
-              onLostPointerCapture?.(event);
-              if (!event.defaultPrevented) resize.onLostPointerCapture(event);
-            }}
-            onPointerCancel={(event) => {
-              onPointerCancel?.(event);
-              if (!event.defaultPrevented) resize.onPointerCancel(event);
-            }}
-            onPointerDown={(event) => {
-              onPointerDown?.(event);
-              if (!event.defaultPrevented) resize.onPointerDown(event);
-            }}
-            onPointerMove={(event) => {
-              onPointerMove?.(event);
-              if (!event.defaultPrevented) resize.onPointerMove(event);
-            }}
-            onPointerUp={(event) => {
-              onPointerUp?.(event);
-              if (!event.defaultPrevented) resize.onPointerUp(event);
-            }}
-            ref={railRef}
-            tabIndex={-1}
-            type="button"
-            {...props}
-          />
-        }
-      />
+      <TooltipTrigger render={rail} />
       <TooltipPopup side="right">{railTitle}</TooltipPopup>
     </Tooltip>
   );
 }
+
+// One main landmark per window: a page's inset inside a pane's is a plain section.
+const SidebarInsetNestedContext = React.createContext(false);
 
 /**
  * `pane` draws the single inset pane. `split` keeps the same insets but draws
@@ -673,10 +810,12 @@ function SidebarRail({
 function SidebarInset({
   className,
   variant = "pane",
+  children,
   ...props
 }: React.ComponentProps<"main"> & { variant?: "pane" | "split" }) {
+  const Element = React.use(SidebarInsetNestedContext) ? "section" : "main";
   return (
-    <main
+    <Element
       className={cn(
         "relative flex min-w-0 w-full flex-1 flex-col",
         variant === "pane" && "bg-background surface-grain",
@@ -690,7 +829,9 @@ function SidebarInset({
       )}
       data-slot="sidebar-inset"
       {...props}
-    />
+    >
+      <SidebarInsetNestedContext value>{children}</SidebarInsetNestedContext>
+    </Element>
   );
 }
 
@@ -804,7 +945,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button flex w-full cursor-pointer items-center gap-[var(--sidebar-control-gap)] overflow-hidden text-left outline-hidden ring-ring transition-[width,height,padding] hover:surface-sidebar-row-hover hover:text-sidebar-foreground focus-visible:[box-shadow:inset_0_0_0_1.5px_var(--ring)]! active:surface-sidebar-row-active active:text-sidebar-foreground disabled:pointer-events-none disabled:opacity-64 aria-disabled:pointer-events-none aria-disabled:opacity-64 data-[active=true]:surface-sidebar-row-selected data-[active=true]:font-medium data-[active=true]:text-(--sidebar-active-label) data-[state=open]:hover:surface-sidebar-row-hover data-[state=open]:hover:text-sidebar-foreground group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-[var(--sidebar-content-inset)]! [&>span:last-child]:truncate [&>svg:not([class*='size-'])]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-[var(--sidebar-icon-color)] hover:[&>svg]:text-sidebar-foreground active:[&>svg]:text-sidebar-foreground data-[active=true]:[&>svg]:text-(--sidebar-active-icon)",
+  "peer/menu-button flex w-full cursor-pointer items-center gap-[var(--sidebar-control-gap)] overflow-hidden text-left outline-hidden ring-ring transition-[width,height,padding] hover:surface-sidebar-row-hover hover:text-sidebar-foreground focus-visible:[box-shadow:inset_0_0_0_1.5px_var(--contrast-ring)]! active:surface-sidebar-row-active active:text-sidebar-foreground disabled:pointer-events-none disabled:opacity-64 aria-disabled:pointer-events-none aria-disabled:opacity-64 data-[active=true]:surface-sidebar-row-selected data-[active=true]:font-medium data-[active=true]:text-(--sidebar-active-label) data-[state=open]:hover:surface-sidebar-row-hover data-[state=open]:hover:text-sidebar-foreground group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-[var(--sidebar-content-inset)]! [&>span:last-child]:truncate [&>svg:not([class*='size-'])]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-[var(--sidebar-icon-color)] hover:[&>svg]:text-sidebar-foreground active:[&>svg]:text-sidebar-foreground data-[active=true]:[&>svg]:text-(--sidebar-active-icon)",
   {
     defaultVariants: {
       size: "default",
@@ -924,7 +1065,7 @@ function SidebarMenuSubButton({
 }) {
   const defaultProps = {
     className: cn(
-      "-translate-x-px flex h-7 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-lg px-2 text-sidebar-foreground outline-hidden ring-ring hover:surface-sidebar-row-hover hover:text-sidebar-foreground focus-visible:[box-shadow:inset_0_0_0_1.5px_var(--ring)]! active:surface-sidebar-row-active active:text-sidebar-foreground disabled:pointer-events-none disabled:opacity-64 aria-disabled:pointer-events-none aria-disabled:opacity-64 [&>span:last-child]:truncate [&>svg:not([class*='size-'])]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-sidebar-muted-foreground",
+      "-translate-x-px flex h-7 min-w-0 cursor-pointer items-center gap-2 overflow-hidden rounded-lg px-2 text-sidebar-foreground outline-hidden ring-ring hover:surface-sidebar-row-hover hover:text-sidebar-foreground focus-visible:[box-shadow:inset_0_0_0_1.5px_var(--contrast-ring)]! active:surface-sidebar-row-active active:text-sidebar-foreground disabled:pointer-events-none disabled:opacity-64 aria-disabled:pointer-events-none aria-disabled:opacity-64 [&>span:last-child]:truncate [&>svg:not([class*='size-'])]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-sidebar-muted-foreground",
       "data-[active=true]:surface-sidebar-row-selected data-[active=true]:text-strong-foreground",
       size === "sm" && "text-meta",
       size === "md" && "text-label",
@@ -963,5 +1104,6 @@ export {
   SidebarTrigger,
   useMobileSidebarSheetMounted,
   useSidebar,
+  useSidebarMobile,
   useSidebarVisibility,
 };

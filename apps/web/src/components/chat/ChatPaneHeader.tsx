@@ -30,15 +30,17 @@ export function ChatPaneHeader({
   const gt = useGT();
   const { leadingEdge, trailingEdge } = useLayoutPane();
   return (
-    <header
+    // The tab strip is the pane's navigation, as main's thread breadcrumb was.
+    <nav
       ref={ref}
-      {...workspaceAreaProps("tabs", 0.5, gt("Thread tabs"))}
+      {...workspaceAreaProps("tabs", 0.5)}
+      aria-label={gt`Thread tabs`}
       data-chat-header
       data-pane-header
       className={chatPaneHeaderClassName({ leadingEdge, trailingEdge, reserveNativeControlsInset })}
     >
       {children}
-    </header>
+    </nav>
   );
 }
 
@@ -90,7 +92,7 @@ export function ChatPaneHeaderControls({
   marksHost?: boolean;
   children: ReactNode;
 }) {
-  const { split } = useLayoutPane();
+  const { split, trailingEdge } = useLayoutPane();
   return (
     <div
       ref={measureRef}
@@ -100,6 +102,8 @@ export function ChatPaneHeaderControls({
         split || local
           ? "absolute top-[var(--workspace-pane-local-controls-top)] right-[var(--workspace-pane-local-controls-right)] md:top-0 md:right-0"
           : "fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] mr-px md:right-(--workspace-pane-inset) md:mr-0",
+        // Only the pane under the window's caption buttons makes room for them.
+        (split || local) && !trailingEdge && "md:pe-2",
       )}
       data-workspace-titlebar-controls
     >

@@ -88,7 +88,7 @@ export function AddClaudeAccountDialog({
     }
   };
 
-  const loginTitle = gt("Add account “{name}”", { name: name.trim() });
+  const loginTitle = gt`Add account “${{ name: name.trim() }}”`;
 
   return (
     <Dialog
@@ -104,7 +104,7 @@ export function AddClaudeAccountDialog({
           <>
             <WizardHeader
               title={loginTitle}
-              description={gt("Log in with the Claude account you want to add.")}
+              description={gt`Log in with the Claude account you want to add.`}
             />
             <WizardPanel>
               <p className="text-body">
@@ -124,7 +124,7 @@ export function AddClaudeAccountDialog({
           <>
             <WizardHeader
               title={loginTitle}
-              description={gt("Log in with the Claude account you want to add.")}
+              description={gt`Log in with the Claude account you want to add.`}
             />
             <WizardPanel>
               <ClaudeAccountAddLogin
@@ -146,10 +146,8 @@ export function AddClaudeAccountDialog({
         ) : (
           <>
             <WizardHeader
-              title={gt("Add Claude account")}
-              description={gt(
-                "Log in with another Claude account and give it a name. This setup stays logged in as it is.",
-              )}
+              title={gt`Add Claude account`}
+              description={gt`Log in with another Claude account and give it a name. This setup stays logged in as it is.`}
             />
             <WizardPanel>
               <form
@@ -160,12 +158,12 @@ export function AddClaudeAccountDialog({
                 }}
               >
                 <SettingsRow
-                  title={gt("Account name")}
-                  description={gt("How this account appears in the model picker.")}
+                  title={gt`Account name`}
+                  description={gt`How this account appears in the model picker.`}
                   control={
                     <Input
-                      aria-label={gt("Account name")}
-                      placeholder={gt("e.g. Work or Private")}
+                      aria-label={gt`Account name`}
+                      placeholder={gt`e.g. Work or Private`}
                       value={name}
                       disabled={starting}
                       onChange={(event) => setName(event.target.value)}

@@ -69,7 +69,7 @@ function endpointStatus(
 ) {
   if (url === "") {
     return {
-      label: resolve(msg("Off", { $context: "export disabled" })),
+      label: resolve(msg({ context: "export disabled" })`Off`),
       tone: "neutral",
     } as const;
   }
@@ -80,13 +80,13 @@ function endpointStatus(
     case "Accepted":
       return {
         label: resolve(msg("Connected")),
-        detail: resolve(msg("{ms} ms", { ms: Math.round(result.latencyMs) })),
+        detail: resolve(msg`${{ ms: Math.round(result.latencyMs) }} ms`),
         tone: "success",
       } as const;
     case "Rejected":
       return {
         label: resolve(msg("Rejected")),
-        detail: resolve(msg("HTTP {status}", { status: result.status })),
+        detail: resolve(msg`HTTP ${{ status: result.status }}`),
         tone: "danger",
       } as const;
     case "Unreachable":
@@ -99,34 +99,46 @@ function endpointStatus(
 
 export function TelemetryExportSettings() {
   const gt = useGT();
-  const { environment, scope } = useSettingsScope();
-  if (scope.kind !== "environment" || !environment) {
+  const { environment, scope, connectedEnvironments } = useSettingsScope();
+  const resolvedEnvironment =
+    scope.kind === "environment"
+      ? environment
+      : connectedEnvironments?.length === 1
+        ? (environment ?? connectedEnvironments[0] ?? null)
+        : null;
+  if (!resolvedEnvironment) {
     return (
-      <SettingsSection title={gt("OpenTelemetry export")} id="telemetry-export">
+      <SettingsSection title={gt`OpenTelemetry export`} id="telemetry-export">
         <SettingsScopeNotice target="environment">
-          {gt("Choose one environment to configure its telemetry exports.")}
+          {gt`Choose one environment to configure its telemetry exports.`}
         </SettingsScopeNotice>
       </SettingsSection>
     );
   }
-  return <TelemetryExportForm key={environment.environmentId} />;
+  return (
+    <TelemetryExportForm
+      key={resolvedEnvironment.environmentId}
+      environment={resolvedEnvironment}
+    />
+  );
 }
 
-function TelemetryExportForm() {
+function TelemetryExportForm({
+  environment,
+}: {
+  readonly environment: NonNullable<ReturnType<typeof useSettingsScope>["environment"]>;
+}) {
   const messages = useMessages();
   const gt = useGT();
-  const { environment } = useSettingsScope();
   const saved = useScopedSettings((settings) => settings.observability);
   const [draft, setDraft] = useState<Partial<typeof saved>>({});
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const environmentId = environment?.environmentId;
-  const canEdit = useAtomValue(
-    serverEnvironment.checkOtlpEndpoint.permissionAtom(environmentId ?? null),
-  );
+  const environmentId = environment.environmentId;
+  const canEdit = useAtomValue(serverEnvironment.checkOtlpEndpoint.permissionAtom(environmentId));
   const canCheck =
-    canEdit && environment?.serverConfig?.environment.capabilities.otlpEndpointCheck === true;
-  const running = environment?.serverConfig?.observability;
+    canEdit && environment.serverConfig?.environment.capabilities.otlpEndpointCheck === true;
+  const running = environment.serverConfig?.observability;
   const [checks, setChecks] = useState<Partial<Record<SignalKey, EndpointCheck>>>(() =>
     Object.fromEntries(
       SIGNALS.flatMap((descriptor) => {
@@ -141,11 +153,12 @@ function TelemetryExportForm() {
   const changedSignals = SIGNALS.filter(({ key }) => values[key].trim() !== saved[key]);
   const changed = changedSignals.length > 0;
 
-  const sendCheck = async (key: SignalKey, signal: OtlpSignal, url: string) => {
+  const sendCheck = async (key: SignalKey, signal: OtlpSignal, attempt: EndpointCheck) => {
     if (!environmentId) return;
+    const { url } = attempt;
     const response = await checkOtlpEndpoint({ environmentId, input: { signal, url } });
     setChecks((previous) => {
-      if (previous[key]?.url !== url || previous[key].result !== null) return previous;
+      if (previous[key] !== attempt) return previous;
       const next = { ...previous };
       if (response._tag === "Success") next[key] = { url, result: response.value };
       else delete next[key];
@@ -155,14 +168,15 @@ function TelemetryExportForm() {
 
   const checkEndpoint = (key: SignalKey, signal: OtlpSignal, url: string) => {
     if (!isHttpUrl(url)) return;
-    setChecks((previous) => ({ ...previous, [key]: { url, result: null } }));
-    void sendCheck(key, signal, url);
+    const attempt = { url, result: null };
+    setChecks((previous) => ({ ...previous, [key]: attempt }));
+    void sendCheck(key, signal, attempt);
   };
 
   const sendPendingChecks = useEffectEvent(() => {
     for (const { key, signal } of SIGNALS) {
       const check = checks[key];
-      if (check?.result === null) void sendCheck(key, signal, check.url);
+      if (check?.result === null) void sendCheck(key, signal, check);
     }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends pending endpoint check requests once the environment can run them
@@ -172,7 +186,7 @@ function TelemetryExportForm() {
   }, [canCheck]);
 
   return (
-    <SettingsSection title={gt("OpenTelemetry export")} id="telemetry-export">
+    <SettingsSection title={gt`OpenTelemetry export`} id="telemetry-export">
       <form
         className="grid gap-4 px-4 py-4 sm:px-5"
         onSubmit={async (event) => {
@@ -193,7 +207,7 @@ function TelemetryExportForm() {
           setSaving(false);
           if (result._tag === "Success") {
             setDraft({});
-            setMessage(gt("Saved. Restart the server to apply."));
+            setMessage(gt`Saved. Restart the server to apply.`);
           }
         }}
       >
@@ -206,12 +220,8 @@ function TelemetryExportForm() {
         {!canEdit && (
           <p className="text-meta text-muted-foreground">
             {environment
-              ? gt("This connection lacks permission to change settings on {environment}.", {
-                  environment: environment.label,
-                })
-              : gt(
-                  "This connection lacks permission to change settings on the selected environment.",
-                )}
+              ? gt`This connection lacks permission to change settings on ${{ environment: environment.label }}.`
+              : gt`This connection lacks permission to change settings on the selected environment.`}
           </p>
         )}
         {SIGNALS.map((descriptor) => {
@@ -244,7 +254,7 @@ function TelemetryExportForm() {
                   size="settings"
                   type="url"
                   pattern="[Hh][Tt][Tt][Pp][Ss]?://.*"
-                  title={gt("Enter an HTTP or HTTPS endpoint, or leave empty to disable export.")}
+                  title={gt`Enter an HTTP or HTTPS endpoint, or leave empty to disable export.`}
                   placeholder={`http://localhost:4318/v1/${signal}`}
                   value={values[key]}
                   disabled={saving || !canEdit}
@@ -264,7 +274,9 @@ function TelemetryExportForm() {
                     type="button"
                     size="sm"
                     variant="secondary"
-                    disabled={!isHttpUrl(url) || checks[key]?.result === null}
+                    disabled={
+                      !isHttpUrl(url) || (checks[key]?.url === url && checks[key].result === null)
+                    }
                     onClick={() => void checkEndpoint(key, signal, url)}
                   >
                     <T>Test</T>
@@ -290,9 +302,9 @@ function TelemetryExportForm() {
                       </T>
                     )
                   ) : running?.[key] ? (
-                    gt("Running: {url}", { url: running[key] })
+                    gt`Running: ${{ url: running[key] }}`
                   ) : (
-                    gt("Running: Disabled")
+                    gt`Running: Disabled`
                   )}
                 </p>
               )}
@@ -323,7 +335,7 @@ function TelemetryExportForm() {
               <T>Discard</T>
             </Button>
             <Button type="submit" size="xs" disabled={!changed || saving || !canEdit}>
-              {saving ? gt("Saving…") : gt("Save")}
+              {saving ? gt`Saving…` : gt`Save`}
             </Button>
           </div>
         </div>

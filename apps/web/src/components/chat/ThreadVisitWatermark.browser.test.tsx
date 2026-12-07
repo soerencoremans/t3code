@@ -1,12 +1,11 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
-import { LayoutPaneContext, useLayoutPane } from "../../layout/layoutPaneContext";
 import { createLayoutState, selectFocusedTab } from "../../layout/layoutModel";
 import { useLayoutStore } from "../../layout/layoutStore";
 
@@ -32,14 +31,13 @@ vi.mock(import("../../state/threads"), async (original) => {
 });
 
 import { ThreadVisitWatermark } from "./ThreadVisitWatermark";
+import { LayoutPaneContext, useLayoutPane } from "../../layout/layoutPaneContext";
 
 // Kept alive so a shell set before its tracker mounts is still there when it does.
 const shellAtom = Atom.family((_key: string) => Atom.make<unknown>(null).pipe(Atom.keepAlive));
 
 const NOW = Date.parse("2026-01-04T00:00:00.000Z");
 const ENVIRONMENT = EnvironmentId.make("environment-visit-watermark");
-const threadA: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("a") };
-const threadB: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("b") };
 
 function setShell(ref: ScopedThreadRef, updatedAt: string) {
   appAtomRegistry.set(shellAtom(shellKey(ref)), {
@@ -57,20 +55,25 @@ function visitedThreadIds() {
   );
 }
 
-function TabVisit({ tabId }: { tabId: string }) {
+const threadA: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("a") };
+
+const threadB: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("b") };
+
+function TabVisit({ tabId, threadRef = threadA }: { tabId: string; threadRef?: ScopedThreadRef }) {
   const pane = useLayoutPane();
   return (
     <AppAtomRegistryProvider>
       <LayoutPaneContext value={{ ...pane, tabId }}>
-        <ThreadVisitWatermark threadRef={threadA} />
+        <ThreadVisitWatermark threadRef={threadRef} />
       </LayoutPaneContext>
     </AppAtomRegistryProvider>
   );
 }
 
 it("visits a layout tab only on screen and retains visits across render eviction", async () => {
-  mocks.visitRun.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  mocks.visitRun.mockReset().mockReturnValue(Effect.void);
   setShell(threadA, "2026-01-02T00:00:00.000Z");
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   using _timers = fakeTimers();
   vi.setSystemTime(NOW);
   useLayoutStore.setState({ layout: createLayoutState(), onScreenThreadKeys: new Set() });
@@ -102,38 +105,81 @@ it("visits a layout tab only on screen and retains visits across render eviction
   expect(visitedThreadIds()).toEqual(["a", "a"]);
 });
 
-it("records the visit of the next thread at once after switching threads", async () => {
-  mocks.visitRun.mockReset();
-  mocks.visitRun.mockResolvedValue(AsyncResult.success(undefined));
+it("sends one visit when a tab switches threads", async () => {
+  mocks.visitRun.mockReset().mockReturnValue(Effect.void);
   setShell(threadA, "2026-01-02T00:00:00.000Z");
   setShell(threadB, "2026-01-03T00:00:00.000Z");
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   using _timers = fakeTimers();
   vi.setSystemTime(NOW);
-  // A palette pick already sent B's open with its query, so B's visit is a plain watermark advance.
-  claimThreadOpen(threadB.environmentId, threadB.threadId, NOW);
-
-  await using screen = await render(
-    <AppAtomRegistryProvider>
-      <ThreadVisitWatermark threadRef={threadA} />
-    </AppAtomRegistryProvider>,
-  );
+  useLayoutStore.setState({
+    layout: createLayoutState(),
+    onScreenThreadKeys: new Set([scopedThreadKey(threadA)]),
+  });
+  useLayoutStore.getState().openTab({
+    kind: "chat",
+    target: { kind: "server", threadRef: threadA },
+  });
+  const tab = selectFocusedTab(useLayoutStore.getState().layout)!;
+  await using screen = await render(<TabVisit tabId={tab.id} />);
   expect(visitedThreadIds()).toEqual(["a"]);
 
-  await screen.rerender(
+  // The route renders the next thread before the layout store commits it into the same tab.
+  await screen.rerender(<TabVisit tabId={tab.id} threadRef={threadB} />);
+  expect(visitedThreadIds()).toEqual(["a", "b"]);
+  await act(() => {
+    useLayoutStore
+      .getState()
+      .replaceTabContent(tab.id, { kind: "chat", target: { kind: "server", threadRef: threadB } });
+    useLayoutStore.getState().setOnScreenThreadKeys(new Set([scopedThreadKey(threadB)]));
+  });
+  expect(selectFocusedTab(useLayoutStore.getState().layout)?.id).toBe(tab.id);
+  expect(visitedThreadIds()).toEqual(["a", "b"]);
+});
+
+it("does not mark a run that finishes in a background window as seen", async () => {
+  mocks.visitRun.mockReset();
+  mocks.visitRun.mockReturnValue(Effect.void);
+  const threadC: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("c") };
+  setShell(threadC, "2026-01-02T00:00:00.000Z");
+  let focused = true;
+  let visibility: DocumentVisibilityState = "visible";
+  using _focus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  using _visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockImplementation(() => visibility);
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+
+  await using _screen = await render(
     <AppAtomRegistryProvider>
-      <ThreadVisitWatermark threadRef={threadB} />
+      <ThreadVisitWatermark threadRef={threadC} />
     </AppAtomRegistryProvider>,
   );
+  expect(visitedThreadIds()).toEqual(["c"]);
 
-  // Thread A's throttle must not hold back B's first watermark: leaving B
-  // within the throttle window would otherwise keep it unread.
-  expect(visitedThreadIds()).toEqual(["a", "b"]);
+  // The user switches to another app while the run is still working.
+  focused = false;
+  visibility = "hidden";
+  window.dispatchEvent(new Event("blur"));
+  document.dispatchEvent(new Event("visibilitychange"));
 
-  await screen.rerender(<AppAtomRegistryProvider>{null}</AppAtomRegistryProvider>);
-  await screen.rerender(
-    <AppAtomRegistryProvider>
-      <ThreadVisitWatermark threadRef={threadB} />
-    </AppAtomRegistryProvider>,
-  );
-  expect(visitedThreadIds()).toEqual(["a", "b"]);
+  const completedAt = "2026-01-03T00:00:00.000Z";
+  appAtomRegistry.set(shellAtom(shellKey(threadC)), {
+    environmentId: threadC.environmentId,
+    id: threadC.threadId,
+    updatedAt: completedAt,
+    lastVisitedAt: "2026-01-02T00:00:00.000Z",
+    latestRun: { completedAt },
+  });
+  vi.advanceTimersByTime(60_000);
+
+  expect(visitedThreadIds()).toEqual(["c"]);
+
+  focused = true;
+  visibility = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("focus"));
+
+  expect(visitedThreadIds()).toEqual(["c", "c"]);
 });

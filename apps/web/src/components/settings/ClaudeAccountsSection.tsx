@@ -46,9 +46,9 @@ function Email(props: { readonly value: string; readonly className?: string }) {
   return (
     <RedactedSensitiveText
       value={props.value}
-      ariaLabel={gt("Toggle account email visibility")}
-      revealTooltip={gt("Click to reveal email")}
-      hideTooltip={gt("Click to hide email")}
+      ariaLabel={gt`Toggle account email visibility`}
+      revealTooltip={gt`Click to reveal email`}
+      hideTooltip={gt`Click to hide email`}
       {...(props.className ? { className: props.className } : {})}
     />
   );
@@ -60,8 +60,8 @@ function accountDescription(
   pendingTarget: string | null,
   listFailed: boolean,
 ): ReactNode {
-  if (pendingTarget !== null) return gt("Switching to {target}…", { target: pendingTarget });
-  if (view === null) return listFailed ? undefined : gt("Loading accounts…");
+  if (pendingTarget !== null) return gt`Switching to ${{ target: pendingTarget }}…`;
+  if (view === null) return listFailed ? undefined : gt`Loading accounts…`;
   switch (view.kind) {
     case "remembered":
       return (
@@ -77,27 +77,19 @@ function accountDescription(
         </T>
       );
     case "loggedOut":
-      return gt(
-        "No Claude account is logged in on this setup. Log in to Claude on the machine T3 runs on, then reopen this page. Remembered accounts can be switched to once a login exists.",
-      );
+      return gt`No Claude account is logged in on this setup. Log in to Claude on the machine T3 runs on, then reopen this page. Remembered accounts can be switched to once a login exists.`;
   }
 }
 
 function forgetConfirmText(gt: Gt, account: ClaudeAccountRow): string {
   return account.active
-    ? gt(
-        'Forget "{name}"? T3 deletes its saved login. This setup stays logged in as {email}, but you can\'t switch back to it after switching away, unless you add it again.',
-        { name: account.name, email: account.email },
-      )
-    : gt(
-        'Forget "{name}"? T3 deletes its saved login. You can\'t switch to it again unless you add it again.',
-        { name: account.name },
-      );
+    ? gt`Forget "${{ name: account.name }}"? T3 deletes its saved login. This setup stays logged in as ${{ email: account.email }}, but you can't switch back to it after switching away, unless you add it again.`
+    : gt`Forget "${{ name: account.name }}"? T3 deletes its saved login. You can't switch to it again unless you add it again.`;
 }
 
 function switchBlockedReason(gt: Gt, view: ClaudeSetupAccountView): string | null {
-  if (view.kind === "notRemembered") return gt("Remember the current account first.");
-  if (view.kind === "loggedOut") return gt("Log in to Claude on this setup first.");
+  if (view.kind === "notRemembered") return gt`Remember the current account first.`;
+  if (view.kind === "loggedOut") return gt`Log in to Claude on this setup first.`;
   return null;
 }
 
@@ -137,9 +129,9 @@ function ClaudeAccountsCard({ environmentId, instanceId }: ClaudeAccountsSection
   };
 
   return (
-    <section aria-label={gt("Claude accounts")} className="divide-y divide-border/50">
+    <section aria-label={gt`Claude accounts`} className="divide-y divide-border/50">
       <SettingsRow
-        title={gt("Claude account")}
+        title={gt`Claude account`}
         description={accountDescription(gt, view, pendingTarget, listError !== null)}
         control={
           view?.kind === "notRemembered" && pendingTarget === null ? (
@@ -158,8 +150,8 @@ function ClaudeAccountsCard({ environmentId, instanceId }: ClaudeAccountsSection
       />
       {view !== null ? (
         <SettingsRow
-          title={gt("Remembered accounts")}
-          description={gt("Saved logins you can switch to without logging in again.")}
+          title={gt`Remembered accounts`}
+          description={gt`Saved logins you can switch to without logging in again.`}
           control={
             <Button variant="secondary" size="sm" onClick={() => setAddOpen(true)}>
               <T>Add account…</T>
@@ -175,7 +167,7 @@ function ClaudeAccountsCard({ environmentId, instanceId }: ClaudeAccountsSection
               {view.accounts.map((account) => (
                 <li
                   key={account.name}
-                  className="flex items-center gap-2 rounded-lg border border-border px-2.5 py-2 text-body"
+                  className="flex items-center gap-2 surface-card rounded-row px-2.5 py-2 text-body"
                 >
                   <span>{account.name}</span>
                   <Email value={account.email} className="text-muted-foreground" />
@@ -196,7 +188,7 @@ function ClaudeAccountsCard({ environmentId, instanceId }: ClaudeAccountsSection
                     <Button
                       variant="ghost"
                       size="sm"
-                      aria-label={gt("Forget {name}", { name: account.name })}
+                      aria-label={gt`Forget ${{ name: account.name }}`}
                       disabled={pendingTarget !== null}
                       onClick={() => void forgetAccount(account)}
                     >
@@ -250,7 +242,7 @@ function SwitchButton(props: {
     <Button
       variant="ghost"
       size="sm"
-      aria-label={gt("Switch to {name}", { name: props.name })}
+      aria-label={gt`Switch to ${{ name: props.name }}`}
       disabled={props.busy || props.blockedReason !== null}
       onClick={props.onSwitch}
     >
