@@ -33,8 +33,8 @@ export function ClaudeShareConfigOption({
     <div className="grid gap-3 pb-4">
       <div
         className={cn(
-          "rounded-lg border border-border px-3.5 py-3",
-          value !== null && "border-primary/60 bg-primary/5",
+          "surface-card rounded-card px-3.5 py-3",
+          value !== null && "surface-tint [--surface-tint:var(--primary)]",
         )}
       >
         <label className="flex cursor-pointer items-start gap-3">
@@ -63,7 +63,7 @@ export function ClaudeShareConfigOption({
                 <T>Setup</T>
               </label>
             }
-            description={gt("The Claude setup that gets the new account.")}
+            description={gt`The Claude setup that gets the new account.`}
             control={
               <Select
                 value={value}
@@ -74,7 +74,7 @@ export function ClaudeShareConfigOption({
                 <SelectTrigger
                   id="add-provider-claude-setup"
                   size="sm"
-                  aria-label={gt("Setup")}
+                  aria-label={gt`Setup`}
                   className="w-full @min-[32rem]/settings-row:w-56"
                 >
                   <SelectValue>{label}</SelectValue>

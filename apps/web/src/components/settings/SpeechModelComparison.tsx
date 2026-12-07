@@ -1,8 +1,9 @@
 import type { EnvironmentSpeechModel, SpeechBenchmarkTier } from "@t3tools/contracts";
 import { T, useLocale, Var } from "gt-react";
 
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { Text } from "../ui/text";
-import { languageLabel } from "./SpeechLanguageSelect";
+import { compareLanguageLabels, languageLabel } from "./SpeechLanguageSelect";
 
 const commonLanguages = [
   "en",
@@ -45,7 +46,7 @@ export function orderSpeechLanguages(
   return languages.toSorted(
     (left, right) =>
       (rank.get(left) ?? order.length) - (rank.get(right) ?? order.length) ||
-      languageLabel(left, locale).localeCompare(languageLabel(right, locale)),
+      compareLanguageLabels(left, right, locale),
   );
 }
 
@@ -62,6 +63,7 @@ export function ModelBenchmarks({
   facts: readonly string[];
 }) {
   const locale = useLocale();
+  const decimal = new Intl.NumberFormat(useFormattingLocale(), { maximumFractionDigits: 2 });
   const data = model.benchmark;
   const seconds = tier === undefined ? undefined : data?.secondsPer30s[tier];
   const visible = !data
@@ -83,7 +85,7 @@ export function ModelBenchmarks({
                 <Text variant="meta" tone="strong" emphasis>
                   <Var>{score.grade}</Var>
                 </Text>{" "}
-                (<Var>{score.errorPercent}</Var>% error)
+                (<Var>{decimal.format(score.errorPercent)}</Var>% error)
               </T>
             ) : (
               <T>
@@ -103,7 +105,7 @@ export function ModelBenchmarks({
             <T>
               Speed:{" "}
               <Text variant="meta" tone="strong" emphasis>
-                <Var>{Number(seconds.toFixed(2))}</Var> s
+                <Var>{decimal.format(seconds)}</Var> s
               </Text>{" "}
               / 30 s
             </T>

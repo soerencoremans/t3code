@@ -3,7 +3,10 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { cn } from "~/lib/utils";
 import { m } from "~/i18n/messages";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { applyPullRequestDraftFilterChange } from "@t3tools/client-runtime/pull-request-query";
+import {
+  applyPullRequestFilterChange,
+  pullRequestMenuFilters,
+} from "@t3tools/client-runtime/pull-request-query";
 import { pullRequestCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { Spinner } from "~/components/ui/spinner";
 import type { PullRequestSpeedActionResult } from "~/components/pullRequest/PullRequestSpeedActions";
@@ -24,7 +27,7 @@ import type {
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowDownUpIcon, CircleAlertIcon, LayersIcon, Plug2Icon } from "lucide-react";
-import { T, useGT, useLocale, useMessages } from "gt-react";
+import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import {
@@ -34,7 +37,9 @@ import {
   settlePullRequestSortStats,
   pullRequestDiffStatKey,
   pullRequestEntryKey,
+  pullRequestListAnsweredEmpty,
   rankPullRequestMatches,
+  pullRequestStatsKeysToRequest,
   pullRequestStatsRefreshBatches,
   pullRequestStatsRequestBatches,
   retainVisiblePullRequestStatsBatches,
@@ -52,6 +57,7 @@ import {
   settlePullRequestOverrides,
   comparePullRequestsByRecency,
   largestPullRequestReadCount,
+  samePullRequestListCursors,
 } from "./pullRequestList.logic";
 import {
   pullRequestListPreferences,
@@ -93,12 +99,13 @@ import { PullRequestListEmptyState, PullRequestListNotice } from "./PullRequestL
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { PullRequestListGhost } from "./PullRequestGhosts";
 import { type PullRequestRowTarget } from "./PullRequestRow";
-import { RightPanelTabs } from "../RightPanelTabs";
+import { RightPanelTabs, type RightPanelTabsHandle } from "../RightPanelTabs";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isModalDialogOpen } from "~/lib/modalDialog";
 import { isElectron } from "~/env";
-import { resolveShortcutCommand } from "~/keybindings";
+import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
 import { registerCommands } from "~/shortcuts/dispatcher";
+import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
 import { RightPanelMaximizeControl } from "../chat/PanelLayoutControls";
 import { Button } from "../ui/button";
@@ -120,6 +127,7 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
   type PullRequestSurface,
+  type RightPanelSurface,
 } from "~/rightPanelStore";
 import {
   pullRequestEnvironment,
@@ -138,6 +146,14 @@ import {
   resetPullRequestHosts,
   type PullRequestHostRead,
 } from "./pullRequestProjectAssignment.logic";
+import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "../chat/composerFocusRedirect";
+
+/** The windowed list reuses row slots, so document order is not the order on screen. */
+function rowsInScreenOrder(viewport: HTMLElement | null): HTMLElement[] {
+  const rows = [...(viewport?.querySelectorAll<HTMLElement>("[data-pull-request-key]") ?? [])];
+  const tops = new Map(rows.map((row) => [row, row.getBoundingClientRect().top]));
+  return rows.sort((a, b) => (tops.get(a) ?? 0) - (tops.get(b) ?? 0));
+}
 
 function getShortcutContext() {
   return {
@@ -170,14 +186,32 @@ const heldRowReaders = new WeakMap<
   Map<string, ReturnType<typeof heldPullRequestListEntriesAtom<EnvironmentPullRequestEntry>>>
 >();
 
-function usePendingListEntries(
+type PendingListEntriesAtom = Atom.Atom<ReadonlyArray<EnvironmentPullRequestEntry>>;
+const NO_PENDING_LIST_ENTRIES: PendingListEntriesAtom = Atom.make(
+  (): ReadonlyArray<EnvironmentPullRequestEntry> => [],
+);
+// One atom per list and query. An atom made during render was a new registry node every
+// render, whose value read again on subscribe was a new array, so the page rendered again.
+const pendingListAtoms = new WeakMap<
+  ReadonlyArray<EnvironmentPullRequestEntry>,
+  Map<string, PendingListEntriesAtom>
+>();
+
+function pendingListEntriesAtom(
   input: PullRequestListInput,
   entries: ReadonlyArray<EnvironmentPullRequestEntry> | undefined,
-) {
+): PendingListEntriesAtom {
+  if (entries === undefined || entries.length === 0) return NO_PENDING_LIST_ENTRIES;
   const key = JSON.stringify(input);
-  return useAtomValue(
-    Atom.make((get) =>
-      (entries ?? []).flatMap((entry) => {
+  let byInput = pendingListAtoms.get(entries);
+  if (byInput === undefined) {
+    byInput = new Map();
+    pendingListAtoms.set(entries, byInput);
+  }
+  let atom = byInput.get(key);
+  if (atom === undefined) {
+    atom = Atom.make((get) =>
+      entries.flatMap((entry) => {
         let readers = heldRowReaders.get(entry);
         if (readers === undefined) {
           readers = new Map();
@@ -190,8 +224,17 @@ function usePendingListEntries(
         }
         return AsyncResult.getOrElse(get(reader), () => []);
       }),
-    ),
-  );
+    );
+    byInput.set(key, atom);
+  }
+  return atom;
+}
+
+function usePendingListEntries(
+  input: PullRequestListInput,
+  entries: ReadonlyArray<EnvironmentPullRequestEntry> | undefined,
+) {
+  return useAtomValue(pendingListEntriesAtom(input, entries));
 }
 
 export function PullRequestsPage() {
@@ -358,10 +401,20 @@ export function PullRequestsPage() {
     regrown: ReadonlyArray<string>;
     /** The turn refreshes a continuation was read under; a later turn makes its cursors stale. */
     turn: string;
-  }>({ key: filterKey, size: PAGE_SIZE, cursors: null, regrown: [], turn: turnRefreshToken });
+    /** Reads that failed before this page, kept as they were asked so Retry can repeat them. */
+    failed: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>>;
+  }>({
+    key: filterKey,
+    size: PAGE_SIZE,
+    cursors: null,
+    regrown: [],
+    turn: turnRefreshToken,
+    failed: [],
+  });
   const pageSize = page.key === filterKey ? page.size : PAGE_SIZE;
   const sentCursors = page.key === filterKey ? page.cursors : null;
   const sentRegrown = page.key === filterKey ? page.regrown : [];
+  const sentFailed = page.key === filterKey ? page.failed : [];
 
   if (page.key !== filterKey) {
     setPage({
@@ -370,6 +423,7 @@ export function PullRequestsPage() {
       cursors: null,
       regrown: [],
       turn: turnRefreshToken,
+      failed: [],
     });
   }
 
@@ -395,7 +449,12 @@ export function PullRequestsPage() {
         },
       ];
     });
-  const listTargets = listTargetsFor(environmentQueries);
+  const pagedTargets = listTargetsFor(environmentQueries);
+  const pagedKeys = new Set(pagedTargets.map((target) => JSON.stringify(target)));
+  const listTargets = [
+    ...pagedTargets,
+    ...sentFailed.filter((target) => !pagedKeys.has(JSON.stringify(target))),
+  ];
   const listQuery = usePullRequestHostList(listTargets);
 
   /**
@@ -422,11 +481,7 @@ export function PullRequestsPage() {
     listQuery.observations,
   );
   if (observedHosts !== hostReads) setHostReads(observedHosts);
-  const baselineEmpty =
-    baselineQuery.data?.entries.length === 0 &&
-    baselineQuery.data.errors.length === 0 &&
-    !baselineQuery.isPending &&
-    baselineQuery.error === null;
+  const baselineEmpty = pullRequestListAnsweredEmpty(baselineQuery);
   const facetTargets = (() => {
     if (!filtersOpen) return NO_LIST_TARGETS;
     return environmentQueries.map(({ environmentId, projectIds }) => ({
@@ -622,10 +677,12 @@ export function PullRequestsPage() {
   // A grown page is read by the list and nothing else: the baseline always asks for one page, so
   // a host with no cursor to continue from — where "more" means asking for a longer page — would
   // have its extra rows thrown away for the ninety-nine the baseline keeps answering with.
+  const activeQuery =
+    sentQuery.length === 0 && sentCursors === null && pageSize === PAGE_SIZE
+      ? baselineQuery
+      : listQuery;
   const answered =
-    (sentQuery.length === 0 && sentCursors === null && pageSize === PAGE_SIZE
-      ? baselineQuery.data
-      : listQuery.data) ??
+    activeQuery.data ??
     (loaded?.scope === scopeKey && loaded.query === sentQuery ? loaded.data : null);
   const carried =
     (sentQuery.length === 0 ? baselineQuery.data : undefined) ??
@@ -682,6 +739,14 @@ export function PullRequestsPage() {
   );
   const canContinue = !showingCarried && Object.keys(nextCursors).length > 0;
   const loadMore = () => {
+    if (
+      canContinue &&
+      regrown.length === 0 &&
+      samePullRequestListCursors(nextCursors, sentCursors)
+    ) {
+      listQuery.refresh(listTargets);
+      return;
+    }
     if (canContinue) {
       setPage({
         key: filterKey,
@@ -689,6 +754,8 @@ export function PullRequestsPage() {
         cursors: nextCursors,
         regrown,
         turn: turnRefreshToken,
+        // A failed read has no next cursor; keeping it listed keeps its Retry and its later rows.
+        failed: listQuery.failed,
       });
       return;
     }
@@ -698,6 +765,7 @@ export function PullRequestsPage() {
       cursors: null,
       regrown: [],
       turn: turnRefreshToken,
+      failed: [],
     });
   };
 
@@ -713,6 +781,7 @@ export function PullRequestsPage() {
       ),
       cursors: null,
       turn: turnRefreshToken,
+      failed: [],
     };
   };
   // Every list read refetches itself when a turn completes, but a continuation would refetch only
@@ -782,6 +851,12 @@ export function PullRequestsPage() {
   const shownHeldAuthored = usePendingListEntries(overlayInput, heldPartitions?.authored);
   const shownHeldReviewing = usePendingListEntries(overlayInput, heldPartitions?.reviewing);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // State as well as a ref: the windowed rows follow the scroller once it mounts.
+  const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
+  const attachScroller = (element: HTMLDivElement | null) => {
+    scrollRef.current = element;
+    setScrollElement(element);
+  };
   const {
     entries,
     listedPullRequestTabStatuses,
@@ -827,13 +902,16 @@ export function PullRequestsPage() {
     ),
   ]);
   const [statsByRow, setStatsByRow] = useState<PullRequestDiffStats>(() => new Map());
+  // A panel without a host could be showing the same repository on another host.
   if (
     panelEnvironmentId !== null &&
+    renderedPullRequestSurface?.host !== undefined &&
     panelSummary?.additions !== undefined &&
     panelSummary.deletions !== undefined
   ) {
     const stat = {
       ...panelSummary,
+      host: renderedPullRequestSurface?.host,
       environmentId: panelEnvironmentId,
       additions: panelSummary.additions,
       deletions: panelSummary.deletions,
@@ -845,7 +923,6 @@ export function PullRequestsPage() {
   }
   const [statsTargetState, setStatsTargetState] = useState<{
     readonly key: string;
-    readonly sortKey?: string;
     readonly batches: ReadonlyArray<PullRequestStatsBatch>;
   }>({ key: filterKey, batches: [] });
   const statsBatches = statsTargetState.key === filterKey ? statsTargetState.batches : [];
@@ -903,12 +980,10 @@ export function PullRequestsPage() {
         activeBatches: batches,
         statsByRow: known,
       });
-      if (added.length === 0 && current.key === filterKey && current.sortKey === sortStatsKey) {
-        return current;
-      }
-      return { key: filterKey, sortKey: sortStatsKey, batches: [...batches, ...added] };
+      if (added.length === 0 && current.key === filterKey) return current;
+      return { key: filterKey, batches: [...batches, ...added] };
     });
-  }, [filterKey, entriesByStatsKey, statsPolicy, sortStatsKey]);
+  }, [filterKey, entriesByStatsKey, statsPolicy]);
   // The observer outlives the rows it watches, so it reads the rows held at the time it fires.
   const readStatsRows = useEffectEvent(() => entriesByStatsKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- IntersectionObserver on rows requests stats for rows that scroll into view
@@ -984,7 +1059,15 @@ export function PullRequestsPage() {
     statsByRow,
     statsPolicy === "eager" ? statsQuery.stats : null,
     statsPolicy !== "eager" ||
-      (statsTargetState.sortKey === sortStatsKey &&
+      // Read here rather than marked by the effect, so a keystroke that needs no new counts
+      // settles in its own render instead of committing again.
+      (statsTargetState.key === filterKey &&
+        pullRequestStatsKeysToRequest(
+          entriesByStatsKey,
+          new Set(entriesByStatsKey.keys()),
+          statsTargetState.batches,
+          statsByRow,
+        ).size === 0 &&
         !statsQuery.isPending &&
         !listQuery.isPending &&
         !baselineQuery.isPending &&
@@ -1036,7 +1119,7 @@ export function PullRequestsPage() {
     setDetailRefreshToken((token) => token + 1);
   };
   const {
-    hosts,
+    hostEntries,
     displayGroups,
     shownCount,
     hostActionsOf,
@@ -1044,7 +1127,11 @@ export function PullRequestsPage() {
     listedPullRequestsBySurface,
   } = usePullRequestDisplayGroups({
     answered,
+    allHostsAnswered:
+      !sentCursors && !activeQuery.isPending && !activeQuery.error && activeQuery.data !== null,
     host: search.host,
+    hostScopeKey: `${environmentKey}:${scopedProject ? pullRequestProjectKey(scopedProject) : (scopedProjectId ?? "")}`,
+    expectedHosts,
     groups,
     statsByRow,
     sortStatsByRow: nextSortStats.stats,
@@ -1057,7 +1144,7 @@ export function PullRequestsPage() {
     text: typedParsed.text,
     involvement: search.involvement,
   });
-  const showProvider = hosts.length > 1;
+  const showProvider = hostEntries.length > 1;
   const [closeSweepKeys, setCloseSweepKeys] = useState<ReadonlySet<string>>(() => new Set());
   const closeSensorRef = useRef<SidebarPointerSensor | null>(null);
   // A sweep spans many renders; each step reads the rows on screen at that moment.
@@ -1084,8 +1171,7 @@ export function PullRequestsPage() {
       if (!group || readCloseSweep().closingKeys.has(originKey)) return;
       // The rows on screen, in screen order: stacks reorder their layers and a folded stack
       // renders none, so the data order would sweep rows the reader never passed over.
-      const orderedKeys = Array.from(
-        scrollRef.current?.querySelectorAll<HTMLElement>("[data-pull-request-key]") ?? [],
+      const orderedKeys = rowsInScreenOrder(scrollRef.current).map(
         (row) => row.dataset.pullRequestKey ?? "",
       );
       const canClose = (key: string) => {
@@ -1140,7 +1226,7 @@ export function PullRequestsPage() {
           const bounds = viewport.getBoundingClientRect();
           const visibleY = Math.min(Math.max(y, bounds.top), bounds.bottom - 1);
           let key: string | null = null;
-          for (const row of viewport.querySelectorAll<HTMLElement>("[data-pull-request-key]")) {
+          for (const row of rowsInScreenOrder(viewport)) {
             if (key !== null && row.getBoundingClientRect().top > visibleY) break;
             key = row.dataset.pullRequestKey ?? null;
           }
@@ -1172,7 +1258,14 @@ export function PullRequestsPage() {
   const rightPanelMaximized = rightPanelState.isOpen && (maximized || tooNarrowToSplit);
   if (!rightPanelState.isOpen && maximized) setMaximized(false);
   const toggleRightPanelMaximized = () => {
-    if (rightPanelState.isOpen) setMaximized((value) => !value);
+    if (rightPanelState.isOpen) {
+      setMaximized((value) => !value);
+      return;
+    }
+    // A closed panel opens straight into maximized.
+    if (!rightPanelAvailable) return;
+    toggleRightPanel();
+    setMaximized(true);
   };
   const onGuideShown = () => setMaximized(true);
   const linkedSelectionKey = linkedSelection === null ? null : JSON.stringify(linkedSelection);
@@ -1244,10 +1337,11 @@ export function PullRequestsPage() {
     ),
   );
 
-  const prefetchEntry = usePullRequestIntentPrefetch((entry) =>
+  const { prefetch: prefetchEntry, reads: intentReads } = usePullRequestIntentPrefetch((entry) =>
     listedPullRequestsBySurface.has(pullRequestListEntryId(entry)),
   );
-  const selectEntry = (entry: PullRequestRowTarget) => {
+  // Stable, so the memoized rows skip the page's re-renders.
+  const selectEntry = useStableCallback((entry: PullRequestRowTarget) => {
     if (rightPanelRef === null) return;
     useRightPanelStore.getState().openPullRequest(rightPanelRef, entry);
     updateSearch({
@@ -1257,13 +1351,13 @@ export function PullRequestsPage() {
       selectedEnvironmentId: entry.environmentId,
       selectedHost: entry.host,
     });
-  };
+  });
 
   const searchInput = (
     <PullRequestSearchInput
       value={search.q ?? ""}
-      label={gt("Search pull requests")}
-      placeholder={gt("Search pull requests, or label:bug")}
+      label={gt`Search pull requests`}
+      placeholder={gt`Search pull requests, or label:bug`}
       busy={typedQuery.length > 0 && (!querySettled || showingCarried)}
       onChange={(query) => updateListScope({ q: query || undefined })}
       onSubmit={submitQuery}
@@ -1281,15 +1375,15 @@ export function PullRequestsPage() {
         <RightPanelMaximizeControl
           maximized={rightPanelMaximized}
           onToggle={toggleRightPanelMaximized}
+          shortcutLabel={shortcutLabelForCommand(keybindings, "rightPanel.toggleMaximized")}
         />
       </div>
     ) : null;
   const listError = listQuery.error
-    ? `${environmentLabels.get(listQuery.error.environmentId) || gt("Environment")}: ${listQuery.error.message}`
+    ? `${environmentLabels.get(listQuery.error.environmentId) || gt`Environment`}: ${listQuery.error.message}`
     : null;
   // Said in the empty list, so a list narrowed to nothing names what narrowed it.
-  const hostFilterEntries = hosts.length > 0 ? hosts : expectedHosts;
-  const hostFilterEntry = hostFilterEntries.find((entry) => entry.host === search.host);
+  const hostFilterEntry = hostEntries.find((entry) => entry.host === search.host);
   const filterSummary = describePullRequestListFilters(
     {
       state: search.state,
@@ -1299,7 +1393,7 @@ export function PullRequestsPage() {
         search.host === undefined
           ? undefined
           : hostFilterEntry
-            ? pullRequestHostLabel(hostFilterEntries, hostFilterEntry)
+            ? pullRequestHostLabel(hostEntries, hostFilterEntry)
             : search.host,
       serverLabel:
         capableEnvironments.length > 1 && scopedEnvironmentId !== null
@@ -1332,14 +1426,18 @@ export function PullRequestsPage() {
     search.host !== undefined;
   // Every host signed out (or missing its CLI) leaves an empty list that is no answer at all,
   // so it says which host to sign in to rather than "no pull requests".
-  const signedOutHosts = hosts.filter((host) => !host.configured);
+  // Expected hosts the list has not answered for yet have no sign-in state to read.
+  const answeredHosts = hostEntries.filter(
+    (host): host is PullRequestListResult["providers"][number] => "configured" in host,
+  );
+  const signedOutHosts = answeredHosts.filter((host) => !host.configured);
   const listFormat = new Intl.ListFormat(locale, { type: "conjunction" });
   const firstSignedOut = signedOutHosts[0];
   const signIn =
-    firstSignedOut !== undefined && signedOutHosts.length === hosts.length
+    firstSignedOut !== undefined && signedOutHosts.length === answeredHosts.length
       ? {
           hostLabel: listFormat.format(
-            signedOutHosts.map((host) => pullRequestHostLabel(hosts, host)),
+            signedOutHosts.map((host) => pullRequestHostLabel(hostEntries, host)),
           ),
           changeRequestPlural: listFormat.format([
             ...new Set(
@@ -1360,14 +1458,13 @@ export function PullRequestsPage() {
       ? null
       : listErrors.length === 1
         ? `${firstListError.projectTitle}: ${firstListError.message}`
-        : gt(
-            "{count, plural, one {{count} repository could not be read.} other {{count} repositories could not be read.}} {project}: {message}",
+        : gt`${plural(
+            { count: listErrors.length },
             {
-              count: listErrors.length,
-              project: firstListError.projectTitle,
-              message: firstListError.message,
+              one: part`${{ count: listErrors.length }} repository could not be read.`,
+              other: part`${{ count: listErrors.length }} repositories could not be read.`,
             },
-          );
+          )} ${{ project: firstListError.projectTitle }}: ${{ message: firstListError.message }}`;
   const carriedToNothing =
     shownCount === 0 &&
     typedQuery.length === 0 &&
@@ -1375,26 +1472,26 @@ export function PullRequestsPage() {
   const listBody = (
     <>
       {!capabilityKnown ? (
-        <PullRequestListGhost rows={7} caption={gt("Loading pull requests…")} />
+        <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
       ) : !pullRequestsSupported ? (
         <PullRequestListNotice
           icon={PullRequestGlyph.pullRequest}
-          title={gt("Pull requests unavailable")}
-          description={gt("Update your T3 Code servers to browse pull requests.")}
+          title={gt`Pull requests unavailable`}
+          description={gt`Update your T3 Code servers to browse pull requests.`}
         />
       ) : firstLoad ? (
-        <PullRequestListGhost rows={7} caption={gt("Loading pull requests…")} />
+        <PullRequestListGhost rows={7} caption={gt`Loading pull requests…`} />
       ) : listError && shownCount === 0 ? (
         <PullRequestListNotice
           icon={CircleAlertIcon}
-          title={gt("Could not load pull requests")}
+          title={gt`Could not load pull requests`}
           description={listError}
         >
           <Button
             size="sm"
             variant="secondary"
             disabled={listQuery.isPending}
-            onClick={() => listQuery.refresh()}
+            onClick={listQuery.retry}
           >
             <RefreshIcon size="sm" refreshing={listQuery.isPending} />
             <T>Retry</T>
@@ -1409,7 +1506,7 @@ export function PullRequestsPage() {
         !listFiltered ? (
         <PullRequestListNotice
           icon={CircleAlertIcon}
-          title={gt("Could not load pull requests")}
+          title={gt`Could not load pull requests`}
           description={readErrorMessage}
         >
           <Button
@@ -1454,13 +1551,15 @@ export function PullRequestsPage() {
           closingKeys={closingKeys}
           sweepingKeys={closeSweepKeys}
           onCloseSweepStart={startCloseSweep}
+          scrollElement={scrollElement}
         />
       )}
+      {intentReads}
 
       {listError && shownCount > 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-control border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
-          <span>{gt("{error} Showing the last pull requests loaded.", { error: listError })}</span>
-          <Button size="xs" variant="secondary" onClick={() => listQuery.refresh()}>
+          <span>{gt`${{ error: listError }} Showing the last pull requests loaded.`}</span>
+          <Button size="xs" variant="secondary" onClick={listQuery.retry}>
             <T>Retry</T>
           </Button>
         </div>
@@ -1470,7 +1569,7 @@ export function PullRequestsPage() {
           {loadingMore ? (
             <span className="flex items-center gap-2">
               <Spinner aria-hidden size="sm" />
-              {sentCursors === null ? gt("Updating pull requests") : gt("Loading more")}
+              {sentCursors === null ? gt`Updating pull requests` : gt`Loading more`}
             </span>
           ) : canContinue || pageSize < MAX_PAGE_SIZE ? (
             <Button
@@ -1490,23 +1589,22 @@ export function PullRequestsPage() {
       ) : null}
     </>
   );
-  const hostEntries = hosts.length > 0 ? hosts : expectedHosts;
   const hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
-    { value: "", label: gt("All forges"), Icon: Plug2Icon },
+    { value: "", label: gt`All forges`, Icon: Plug2Icon },
     ...hostEntries.map((entry) => {
-      const summary = hosts.find((host) => host.host === entry.host);
+      const summary = "configured" in entry ? entry : undefined;
       return {
         value: entry.host,
         label: pullRequestHostLabel(hostEntries, entry),
         Icon: getSourceControlPresentationForKind(entry.kind).Icon,
         ...(summary === undefined || summary.configured
           ? {}
-          : { unavailable: summary.detail ?? gt("This host could not be read.") }),
+          : { unavailable: summary.detail ?? gt`This host could not be read.` }),
       };
     }),
   ];
   const serverMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
-    { value: "", label: gt("All servers"), Icon: LayersIcon },
+    { value: "", label: gt`All servers`, Icon: LayersIcon },
     ...capableEnvironments.map((environment) => ({
       value: environment.environmentId,
       label: environment.label,
@@ -1515,9 +1613,9 @@ export function PullRequestsPage() {
   ];
   const sortMenu = (
     <PullRequestCompactFilterMenu
-      label={gt("Sort pull requests")}
+      label={gt`Sort pull requests`}
       triggerIcon={<ArrowDownUpIcon aria-hidden className="size-4" />}
-      triggerLabel={gt("Sort", { $context: "verb, sort a list" })}
+      triggerLabel={gt({ context: "verb, sort a list" })`Sort`}
       value={sort}
       options={resolveFilterOptions(SORT_OPTIONS, resolve)}
       onChange={(next) => updateListScope({ sort: next })}
@@ -1532,13 +1630,9 @@ export function PullRequestsPage() {
       involvement={search.involvement}
       involvementOptions={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
       onInvolvement={(involvement) => updateListScope({ involvement })}
-      filters={
-        typedParsed.filters.draft
-          ? { ...menuFilters, draft: typedParsed.filters.draft }
-          : menuFilters
-      }
+      filters={pullRequestMenuFilters(typedParsed.filters, menuFilters)}
       onFilters={(value) => {
-        const { query, filters: next } = applyPullRequestDraftFilterChange(
+        const { query, filters: next } = applyPullRequestFilterChange(
           typedQuery,
           menuFilters,
           value,
@@ -1575,19 +1669,19 @@ export function PullRequestsPage() {
   );
   const columnProps = {
     area: "pull-requests",
-    title: gt("Pull requests"),
+    title: gt`Pull requests`,
     icon: (
       <PullRequestGlyph.pullRequest aria-hidden className="size-3.5 shrink-0 text-foreground" />
     ),
-    refreshLabel: gt("Refresh pull requests"),
+    refreshLabel: gt`Refresh pull requests`,
     refreshing,
     onRefresh: () => void refreshFromHost(),
     providerMenu: (
       <PullRequestCompactFilterMenu
-        label={gt("Filter by provider")}
+        label={gt`Filter by provider`}
         iconOnly={search.host !== undefined}
         triggerIcon={<Plug2Icon aria-hidden className="size-4" />}
-        triggerLabel={gt("All", { $context: "all providers" })}
+        triggerLabel={gt({ context: "all providers" })`All`}
         value={search.host ?? ""}
         options={hostMenuOptions}
         onChange={(next) => updateListScope({ host: next === "" ? undefined : next })}
@@ -1606,7 +1700,7 @@ export function PullRequestsPage() {
     rightPanelOpen: rightPanelState.isOpen,
     maximizedAway: rightPanelMaximized,
     listBody,
-    scrollRef,
+    scrollRef: attachScroller,
   };
 
   const activateSurface = (surface: PullRequestSurface) => {
@@ -1614,9 +1708,12 @@ export function PullRequestsPage() {
     useRightPanelStore.getState().activateSurface(rightPanelRef, surface.id);
     selectSurfaceInUrl(surface);
   };
-  const closeSurface = (surface: PullRequestSurface) => {
+  const closeSurfaces = (surfaces: readonly RightPanelSurface[]) => {
     if (rightPanelRef === null) return;
-    useRightPanelStore.getState().closeSurface(rightPanelRef, surface.id);
+    useRightPanelStore.getState().closeSurfaces(
+      rightPanelRef,
+      surfaces.map((surface) => surface.id),
+    );
     const next = selectActiveRightPanelSurface(
       useRightPanelStore.getState().byThreadKey,
       rightPanelRef,
@@ -1654,11 +1751,13 @@ export function PullRequestsPage() {
     ).changeRequest;
     void copyThreadReference(pullRequestCopyTarget(url, shortLabel, m));
   });
+  const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const closeActiveSurfaceFromShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (activePullRequestSurface === null) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) closeSurface(activePullRequestSurface);
+    if (!event.repeat && !rightPanelTabsRef.current?.closeSelectedTabs())
+      closeSurfaces([activePullRequestSurface]);
   });
   const toggleRightPanelFromShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (!rightPanelAvailable) return;
@@ -1667,7 +1766,7 @@ export function PullRequestsPage() {
     if (!event.repeat) toggleRightPanel();
   });
   const toggleRightPanelMaximizedFromShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!rightPanelState.isOpen) return;
+    if (!rightPanelState.isOpen && !rightPanelAvailable) return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) toggleRightPanelMaximized();
@@ -1685,6 +1784,14 @@ export function PullRequestsPage() {
       const command = resolveShortcutCommand(event, keybindings, {
         context: getShortcutContext(),
       });
+      if (isRightPanelShortcutBlockedByContextMenu(command)) return;
+      // Layer 6 also closes a surface with tab.close.
+      const isCloseOrToggle =
+        command === "rightPanel.close" ||
+        command === "rightPanel.toggle" ||
+        command === "tab.close";
+      if (isCloseOrToggle && document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return;
       if (command === "rightPanel.close" || command === "tab.close")
         closeActiveSurfaceFromShortcut(event);
       if (command === "rightPanel.toggle") toggleRightPanelFromShortcut(event);
@@ -1710,10 +1817,12 @@ export function PullRequestsPage() {
 
         {splitPanes ? (
           <RightPanelTabs
+            ref={rightPanelTabsRef}
             mode="inline"
             pane
             open={rightPanelState.isOpen}
             maximized={rightPanelMaximized}
+            holdsPaneTabs={rightPanelMaximized}
             keybindings={keybindings}
             widthStorageKey="t3code:pull-request-panel-width"
             // The pen's split (bETcv) gives the review 549 of 1280px, which
@@ -1732,9 +1841,8 @@ export function PullRequestsPage() {
             onActivate={(surface) => {
               if (surface.kind === "pull-request") activateSurface(surface);
             }}
-            onCloseSurface={(surface) => {
-              if (surface.kind === "pull-request") closeSurface(surface);
-            }}
+            onCloseSurface={(surface) => closeSurfaces([surface])}
+            onCloseSelectedSurfaces={closeSurfaces}
             onCloseOtherSurfaces={(surface) => {
               if (surface.kind === "pull-request") closeOtherSurfaces(surface);
             }}
@@ -1742,9 +1850,9 @@ export function PullRequestsPage() {
               if (surface.kind === "pull-request") closeSurfacesToRight(surface);
             }}
             onCloseAllSurfaces={closeAllSurfaces}
-            onMoveSurface={(surfaceId, toIndex) => {
+            onMoveSurfaces={(surfaceIds, targetId) => {
               if (rightPanelRef !== null)
-                useRightPanelStore.getState().moveSurface(rightPanelRef, surfaceId, toIndex);
+                useRightPanelStore.getState().moveSurfaces(rightPanelRef, surfaceIds, targetId);
             }}
             onCopyFilePath={() => undefined}
             onAddBrowser={() => undefined}

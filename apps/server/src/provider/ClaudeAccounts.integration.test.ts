@@ -89,6 +89,7 @@ import { claudeAccountAddRpcHandlers, claudeAccountsRpcHandlers } from "./Claude
 import * as ClaudeExternalProcesses from "./ClaudeExternalProcesses.ts";
 import { ClaudeLoginCheck, type ClaudeLoginCheckResult } from "./ClaudeLoginCheck.ts";
 import type { JsonObject } from "./claudeLoginFiles.ts";
+import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 
@@ -289,6 +290,7 @@ interface FakeClaude {
   readonly holds: Map<string, Deferred.Deferred<void>>;
   readonly started: (threadId: string) => Deferred.Deferred<void>;
   readonly interruptSeen: (threadId: string) => Deferred.Deferred<void>;
+  /** Threads whose interrupt never answers, like a wedged CLI. An answered one settles the run. */
   readonly ignoreInterrupts: Set<string>;
   onInterrupt: (threadId: string) => Effect.Effect<void>;
 }
@@ -448,7 +450,7 @@ const makeFakeAdapter = (
             fake.interrupts.push({ instanceId, threadId });
             yield* Deferred.succeed(fake.interruptSeen(threadId), undefined);
             yield* fake.onInterrupt(threadId);
-            if (fake.ignoreInterrupts.has(threadId)) return;
+            if (fake.ignoreInterrupts.has(threadId)) return yield* Effect.never;
             const entry = running.get(threadId);
             if (entry !== undefined) yield* settle(entry, "interrupted");
           }),
@@ -495,6 +497,7 @@ const testClaudeDriver = (
         snapshots.invalidated.push(input.instanceId);
       }),
       snapshot: {
+        getSnapshot: Effect.succeed({} as ServerProvider),
         refresh: Effect.gen(function* () {
           snapshots.refreshed.push(input.instanceId);
           if (snapshots.started !== undefined)
@@ -634,6 +637,7 @@ const makeAccountsTestLayer = (options: {
           { name: "claude-accounts" },
           ProviderAdapterRegistry.layerFromProviderInstanceRegistry.pipe(
             Layer.provide(layerInstances),
+            Layer.provide(ModelManifest.layerTest),
           ),
           { databaseLayer: layerDatabase, runEffectWorker: true, stopDelegatedTasks: true },
         ),

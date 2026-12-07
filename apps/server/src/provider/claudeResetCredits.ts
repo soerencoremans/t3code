@@ -235,6 +235,11 @@ export const readClaudeOauthAccount = (accountConfigPath: string) =>
     Effect.orElseSucceed(() => undefined),
   );
 
+export const readClaudeOrganizationId = (accountConfigPath: string) =>
+  readClaudeOauthAccount(accountConfigPath).pipe(
+    Effect.map((account) => account?.organizationUuid?.trim() || undefined),
+  );
+
 export const claudeAccountConfigPath = Effect.fn("claudeAccountConfigPath")(function* (
   configDir: string | undefined,
 ) {

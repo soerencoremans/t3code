@@ -5,11 +5,14 @@ import type { PreviewAnnotationPayload, ScopedThreadRef } from "@t3tools/contrac
 import { create } from "zustand";
 
 import type { PersistentTerminalLaunchContext } from "../components/ThreadTerminalSurfaces";
+import type { AttachPreviewFile } from "../components/media/mediaContent";
 import type { ComposerImageAttachment } from "../composerDraftStore";
 import type { TerminalContextSelection } from "../lib/terminalContext";
 
 export interface ThreadChatBridge {
   readonly workspaceMutationId: string | null;
+  /** What the diff is read under, as the Changes totals are; see `useWorkspaceRevision`. */
+  readonly workspaceRevision: string | null;
   /** The chat can send now (not loading, connecting or mid-send). */
   readonly sendReady: boolean;
   readonly sendAnnotation: (
@@ -19,6 +22,8 @@ export interface ThreadChatBridge {
   readonly addTerminalContext: (selection: TerminalContextSelection) => void;
   /** Where the thread's terminal starts a session the chat asked for (a project script). */
   readonly terminalLaunchContext: PersistentTerminalLaunchContext | null;
+  /** Adds a previewed file to the draft; absent where the chat cannot take attachments. */
+  readonly attachFile?: AttachPreviewFile | undefined;
 }
 
 export const useThreadChatBridgeStore = create<{

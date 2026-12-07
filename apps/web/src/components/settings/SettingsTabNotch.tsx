@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import type { ReactNode } from "react";
 
+import { contextMenuSourceOf } from "../../contextMenuSource";
 import { isElectron } from "../../env";
 import {
   LAYOUT_TAB_ICON_CLASS,
@@ -13,7 +14,9 @@ import {
   showLayoutTabMenu,
   useLayoutPaneSiblingTabs,
 } from "../../layout/PaneTabs";
+import { beginLayoutTabDrag } from "../../layout/layoutDrag";
 import { useLayoutPane } from "../../layout/layoutPaneContext";
+import { handlePaneTabClick, useIsLayoutTabSelected } from "../../layout/paneTabSelection";
 import { cn } from "../../lib/utils";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { PANE_TAB_CLASS, PaneNotch } from "../PaneNotch";
@@ -31,7 +34,8 @@ export function SettingsTabNotch({
 }) {
   const gt = useGT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const { tabId } = useLayoutPane();
+  const { tabId, paneId } = useLayoutPane();
+  const selected = useIsLayoutTabSelected(paneId, tabId);
   const siblingTabs = useLayoutPaneSiblingTabs();
   return (
     <PaneNotch>
@@ -44,18 +48,29 @@ export function SettingsTabNotch({
           <div
             className={cn(PANE_TAB_CLASS, "max-w-none")}
             data-layout-pane-tab={tabId ?? undefined}
+            data-selected-tab={selected ? "" : undefined}
             data-layout-settings-tab=""
+            onClick={(event) => {
+              if (tabId !== null) handlePaneTabClick(event, tabId, { active: true });
+            }}
+            onPointerDown={tabId === null ? undefined : (event) => beginLayoutTabDrag(event, tabId)}
             onContextMenu={(event) => {
               if (tabId === null) return;
               event.preventDefault();
-              void showLayoutTabMenu(tabId, { x: event.clientX, y: event.clientY }, keybindings);
+              void showLayoutTabMenu(
+                tabId,
+                { x: event.clientX, y: event.clientY },
+                keybindings,
+                undefined,
+                contextMenuSourceOf(event),
+              );
             }}
           >
             <span className={LAYOUT_TAB_ICON_CLASS}>{icon}</span>
             {children}
           </div>
           {tabId !== null ? (
-            <LayoutTabCloseButton tabId={tabId} title={title ?? gt("Settings")} />
+            <LayoutTabCloseButton tabId={tabId} title={title ?? gt`Settings`} />
           ) : null}
         </span>
         {siblingTabs.after.map((tab) => (
@@ -76,11 +91,14 @@ export function SettingsTabNotch({
 export function SettingsPaneHeader({
   trailingEdge: trailingEdgeOverride,
   transparent = false,
+  navLabel,
   className,
   children,
 }: {
-  trailingEdge?: boolean;
+  trailingEdge?: boolean | undefined;
   transparent?: boolean;
+  /** Names the row a navigation landmark, as main's page breadcrumbs were. */
+  navLabel?: string | undefined;
   className?: string;
   children: ReactNode;
 }) {
@@ -96,7 +114,13 @@ export function SettingsPaneHeader({
       data-pane-header=""
       data-floating-pane-header={transparent ? undefined : ""}
     >
-      <div className="flex w-full min-w-0 items-center gap-3 self-stretch">{children}</div>
+      {navLabel ? (
+        <nav aria-label={navLabel} className="flex w-full min-w-0 items-center gap-3 self-stretch">
+          {children}
+        </nav>
+      ) : (
+        <div className="flex w-full min-w-0 items-center gap-3 self-stretch">{children}</div>
+      )}
     </WorkspacePageHeader>
   );
 }

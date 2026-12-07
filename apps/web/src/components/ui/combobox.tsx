@@ -7,6 +7,7 @@ import { Input } from "~/components/ui/input";
 import { MENU_ROW_TEXT_CLASS } from "./menu-row-text";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { RELAXED_PICKER_CLASS } from "./picker-styles";
+import { OpenPopupRegistration, PopupActionsProvider, usePopupActionsRef } from "./open-popups";
 
 const ComboboxContext = React.createContext<{
   chipsRef: React.RefObject<Element | null> | null;
@@ -20,10 +21,13 @@ function Combobox<Value, Multiple extends boolean | undefined = false>(
   props: ComboboxPrimitive.Root.Props<Value, Multiple>,
 ) {
   const chipsRef = React.useRef<Element | null>(null);
+  const actionsRef = usePopupActionsRef(props.actionsRef);
   const value = { chipsRef, multiple: !!props.multiple };
   return (
     <ComboboxContext value={value}>
-      <ComboboxPrimitive.Root {...props} />
+      <PopupActionsProvider value={actionsRef}>
+        <ComboboxPrimitive.Root {...props} actionsRef={actionsRef} />
+      </PopupActionsProvider>
     </ComboboxContext>
   );
 }
@@ -122,7 +126,7 @@ function ComboboxSearchInput({
 }) {
   if (variant === "inset") {
     return (
-      <div className="min-w-0 shrink-0 px-2 pt-1.5">
+      <label className="block min-w-0 shrink-0 cursor-text px-2 pt-1.5">
         <div className="relative isolate flex h-7 items-center gap-2 rounded-control px-2.5 before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:rounded-[inherit] before:surface-well">
           <SearchIcon aria-hidden="true" className="size-[13px] shrink-0 text-dim-foreground" />
           <ComboboxInput
@@ -133,11 +137,11 @@ function ComboboxSearchInput({
             unstyled
           />
         </div>
-      </div>
+      </label>
     );
   }
   return (
-    <div className="min-w-0 shrink-0 px-3 pt-2.5">
+    <label className="block min-w-0 shrink-0 cursor-text px-3 pt-2.5">
       <div
         className={cn(
           "relative -translate-y-px border-b pb-1.5 transition-colors",
@@ -156,7 +160,7 @@ function ComboboxSearchInput({
           unstyled
         />
       </div>
-    </div>
+    </label>
   );
 }
 
@@ -193,12 +197,13 @@ function ComboboxPopup({
 
   return (
     <ComboboxPrimitive.Portal>
+      <OpenPopupRegistration />
       <ComboboxPrimitive.Positioner
         align={align}
         alignOffset={alignOffset}
         anchor={anchor}
         collisionAvoidance={collisionAvoidance}
-        className="z-[130] select-none"
+        className="z-[130] select-none data-anchor-hidden:pointer-events-none data-anchor-hidden:opacity-0"
         data-slot="combobox-positioner"
         side={side}
         sideOffset={sideOffset}
@@ -268,9 +273,16 @@ function ComboboxEmpty({ className, ...props }: ComboboxPrimitive.Empty.Props) {
   );
 }
 
-function ComboboxList({ className, ...props }: ComboboxPrimitive.List.Props) {
+function ComboboxList({
+  className,
+  scrollAreaClassName,
+  ...props
+}: ComboboxPrimitive.List.Props & {
+  /** Put height caps here, not on `className`: a capped list never resizes, so the scrollbar goes stale. */
+  scrollAreaClassName?: string;
+}) {
   return (
-    <ScrollArea scrollbarGutter scrollFade>
+    <ScrollArea className={scrollAreaClassName} observeContent scrollbarGutter scrollFade>
       <ComboboxPrimitive.List
         className={cn("not-empty:scroll-py-1 not-empty:px-1 not-empty:py-1", className)}
         data-slot="combobox-list"
@@ -305,7 +317,29 @@ function ComboboxStatus({ className, ...props }: ComboboxPrimitive.Status.Props)
   );
 }
 
-const useComboboxFilter = ComboboxPrimitive.useFilter;
+type ComboboxFilter = ReturnType<typeof ComboboxPrimitive.useFilter>;
+
+// Base UI compares query-length slices of the label, so an accent stored as a separate mark (as
+// in folder names from macOS) never lined up with the composed accent a keyboard types.
+function composeAccents(match: ComboboxFilter["contains"]): ComboboxFilter["contains"] {
+  return (item, query, itemToString) =>
+    match(
+      typeof item === "string" ? (item.normalize("NFC") as typeof item) : item,
+      query.normalize("NFC"),
+      itemToString && ((value) => itemToString(value).normalize("NFC")),
+    );
+}
+
+function useComboboxFilter(
+  options?: Parameters<typeof ComboboxPrimitive.useFilter>[0],
+): ComboboxFilter {
+  const filter = ComboboxPrimitive.useFilter(options);
+  return {
+    contains: composeAccents(filter.contains),
+    startsWith: composeAccents(filter.startsWith),
+    endsWith: composeAccents(filter.endsWith),
+  };
+}
 
 export {
   Combobox,

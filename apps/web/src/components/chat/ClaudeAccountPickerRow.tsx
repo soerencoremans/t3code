@@ -91,16 +91,16 @@ function ClaudeAccountPickerRowInner({
     setAnnouncement("");
     const outcome = await accountSwitch.switchTo(name);
     if (outcome.kind === "switched") {
-      if (mountedRef.current) setAnnouncement(gt("Claude account switched to {name}.", { name }));
+      if (mountedRef.current) setAnnouncement(gt`Claude account switched to ${{ name }}.`);
       else
         toastManager.add({
           type: "success",
-          title: gt("Claude account switched to {name}", { name }),
+          title: gt`Claude account switched to ${{ name }}`,
         });
     } else if (outcome.kind === "failed" && !mountedRef.current) {
       toastManager.add({
         type: "error",
-        title: gt("Claude account not switched"),
+        title: gt`Claude account not switched`,
         description: outcome.message,
       });
     }
@@ -122,8 +122,8 @@ function ClaudeAccountPickerRowInner({
           ref={attachTrigger}
           aria-label={
             pending !== null
-              ? gt("Claude account for all Claude chats: switching to {pending}", { pending })
-              : gt("Claude account for all Claude chats: {activeName}", { activeName })
+              ? gt`Claude account for all Claude chats: switching to ${{ pending }}`
+              : gt`Claude account for all Claude chats: ${{ activeName }}`
           }
           render={
             <Button variant="ghost" size="multiline" className="w-full justify-between text-left" />
@@ -181,23 +181,23 @@ function ClaudeAccountPickerRowInner({
       value = (
         <RedactedSensitiveText
           value={view.email}
-          ariaLabel={gt("Toggle account email visibility")}
-          revealTooltip={gt("Click to reveal email")}
-          hideTooltip={gt("Click to hide email")}
+          ariaLabel={gt`Toggle account email visibility`}
+          revealTooltip={gt`Click to reveal email`}
+          hideTooltip={gt`Click to hide email`}
         />
       );
       action = (
         <Button
           variant="secondary"
           size="xs"
-          aria-label={gt("Remember the Claude account for all Claude chats")}
+          aria-label={gt`Remember the Claude account for all Claude chats`}
           onClick={() => setRememberOpen(true)}
         >
           <T>Remember…</T>
         </Button>
       );
     } else if (view?.kind === "loggedOut") {
-      value = gt("No Claude account is logged in on this setup.");
+      value = gt`No Claude account is logged in on this setup.`;
       action = (
         <InlineButton onClick={manageAccounts}>
           <T>Manage accounts</T>
@@ -225,7 +225,7 @@ function ClaudeAccountPickerRowInner({
   }
 
   return (
-    <div data-slot="claude-account-picker-row" className="border-t border-border/70">
+    <div data-slot="claude-account-picker-row" className="border-t border-divider">
       {row}
       {alert !== null ? (
         <p role="alert" className="px-3 pb-2 text-meta text-destructive">
@@ -233,9 +233,7 @@ function ClaudeAccountPickerRowInner({
         </p>
       ) : null}
       <span role="status" className="sr-only">
-        {pending !== null
-          ? gt("Switching Claude account to {pending}…", { pending })
-          : announcement}
+        {pending !== null ? gt`Switching Claude account to ${{ pending }}…` : announcement}
       </span>
       {rememberOpen && view?.kind === "notRemembered" ? (
         <RememberClaudeAccountDialog

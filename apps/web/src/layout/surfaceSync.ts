@@ -6,6 +6,7 @@ import { useEffect } from "react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import {
+  isPreviewFileSurface,
   ISSUES_PANEL_REF,
   PULL_REQUESTS_PANEL_REF,
   selectThreadRightPanelState,
@@ -320,6 +321,19 @@ const EMPTY_THREAD_STATE: ThreadRightPanelState = {
   surfaces: [],
 };
 
+/** Promotes a layout tab's provisional preview file surface to a permanent tab, if it is one. */
+export function keepLayoutPreviewFileTab(tab: LayoutTab): void {
+  if (tab.content.kind !== "surface") return;
+  const { threadRef, surfaceId } = tab.content;
+  const surface = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    threadRef,
+  ).surfaces.find((candidate) => candidate.id === surfaceId);
+  if (surface && isPreviewFileSurface(surface)) {
+    useRightPanelStore.getState().keepFile(threadRef, surface.relativePath);
+  }
+}
+
 /** Points the thread's layout tabs showing surface `from` at surface `to`. */
 function retargetReplacedSurface(threadRef: ScopedThreadRef, from: string, to: string) {
   layoutUpdate(() => {
@@ -354,8 +368,6 @@ function syncThreadSurfaces(
   const gone = tabs
     .filter((location) => !ids.has(surfaceIdOf(location.tab) ?? ""))
     .map((location) => location.tab.id);
-  const placesFirst = pendingPlacements.has(scopedThreadKey(threadRef));
-  if (!placesFirst) closeTabs(gone);
   const placed = new Set(tabs.map((location) => surfaceIdOf(location.tab)));
   const missing = after.surfaces.filter((surface) => !placed.has(surface.id));
   const focus = opened.byUser && !opened.closing;
@@ -370,14 +382,15 @@ function syncThreadSurfaces(
       createLayoutTab({ kind: "surface", threadRef, surfaceId: surface.id }),
     );
     const active = newTabs.find((tab) => surfaceIdOf(tab) === after.activeSurfaceId);
+    // Place replacements while gone tabs (e.g. standalone Files) still anchor their split pane.
     placeSurfaceTabs(threadRef, newTabs, {
       activate: focus ? (active?.id ?? null) : null,
       focus: focus && active !== undefined,
       terminal: false,
     });
-    if (placesFirst) closeTabs(gone);
+    closeTabs(gone);
     if (active && focus) return;
-  } else if (placesFirst) closeTabs(gone);
+  } else closeTabs(gone);
   // A user's open or pick of a surface that already has a tab shows it.
   if (focus && missing.length === 0) dropPanelPlacement(threadRef);
   if (focus && after.activeSurfaceId !== null) {
@@ -670,6 +683,18 @@ function start(): () => void {
         const replacement = state.surfaceReplacementByThreadKey[key];
         if (replacement && replacement !== previous.surfaceReplacementByThreadKey[key]) {
           retargetReplacedSurface(threadRef, replacement.from, replacement.to);
+        } else if (after.isOpen) {
+          const afterIds = new Set<string>(after.surfaces.map((surface) => surface.id));
+          const beforeIds = new Set<string>(before.surfaces.map((surface) => surface.id));
+          const prevPreview = before.surfaces.find(
+            (surface) => isPreviewFileSurface(surface) && !afterIds.has(surface.id),
+          );
+          const nextPreview = after.surfaces.find(
+            (surface) => isPreviewFileSurface(surface) && !beforeIds.has(surface.id),
+          );
+          if (prevPreview && nextPreview) {
+            retargetReplacedSurface(threadRef, prevPreview.id, nextPreview.id);
+          }
         }
         syncThreadSurfaces(threadRef, before, after, {
           byUser:

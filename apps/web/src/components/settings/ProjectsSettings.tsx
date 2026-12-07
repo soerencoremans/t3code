@@ -1,6 +1,8 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { T, useGT, plural, part } from "gt-react";
 import {
+  ChevronRightIcon,
   FolderOpenIcon,
   FolderPlusIcon,
   GitBranchIcon,
@@ -17,6 +19,7 @@ import { usePrimaryEnvironmentId } from "../../state/environments";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
@@ -24,6 +27,7 @@ import {
   SettingsEmptyTile,
   SettingsEmptyTiles,
   SettingsPageContainer,
+  SettingsRow,
   SettingsSection,
 } from "./settingsLayout";
 import { useSettingsProjectGroups } from "./useSettingsProjectGroups";
@@ -52,6 +56,7 @@ export function ProjectsSettings() {
             </Button>
           ) : null}
         </div>
+        <ImportProjectsSection />
       </SettingsPageContainer>
     ) : null;
   // Keep the panel mounted so it can follow members when regrouping changes the project key.
@@ -75,6 +80,31 @@ export function ProjectsSettings() {
         <ProjectChooser />
       )}
     </div>
+  );
+}
+
+/** Environment-wide, so it sits in each page state's column after that state's primary content. */
+function ImportProjectsSection() {
+  const gt = useGT();
+  const { environment } = useSettingsScope();
+  if (!environment) return null;
+  const title = gt`Import projects and their threads`;
+  return (
+    <SettingsSection title={title} hideTitle className="w-full text-left">
+      <SettingsRow
+        title={title}
+        description={environment.label}
+        control={
+          <Button
+            size="sm"
+            variant="secondary"
+            render={<Link to="/welcome" hash={`projects:${environment.environmentId}`} />}
+          >
+            <T context="verb, opens a page">Open</T>
+          </Button>
+        }
+      />
+    </SettingsSection>
   );
 }
 
@@ -111,10 +141,8 @@ function ProjectChooser() {
       <SettingsPageContainer centered className="max-w-[648px] gap-4">
         <SettingsEmptyState
           icon={<FolderOpenIcon />}
-          title={gt("No projects yet")}
-          description={gt(
-            "A project is a folder T3 Code works in. Add one to set its name, icon, checkouts and actions here.",
-          )}
+          title={gt`No projects yet`}
+          description={gt`A project is a folder T3 Code works in. Add one to set its name, icon, checkouts and actions here.`}
         >
           <div className="flex flex-wrap justify-center gap-2">
             <AddProjectButton primary />
@@ -129,30 +157,32 @@ function ProjectChooser() {
               </Button>
             ) : null}
           </div>
-          <SettingsEmptyTiles title={gt("What you'll set for each project")}>
+          <ImportProjectsSection />
+          <SettingsEmptyTiles title={gt`What you'll set for each project`}>
             <SettingsEmptyTile
               icon={<PencilIcon />}
-              title={gt("Name and icon")}
-              description={gt("Shown in the sidebar")}
+              title={gt`Name and icon`}
+              description={gt`Shown in the sidebar`}
             >
               {SKELETON_LINES}
             </SettingsEmptyTile>
             <SettingsEmptyTile
               icon={<GitBranchIcon />}
-              title={gt("Checkouts")}
-              description={gt("One per machine")}
+              title={gt`Checkouts`}
+              description={gt`One per machine`}
             >
               {SKELETON_LINES}
             </SettingsEmptyTile>
             <SettingsEmptyTile
               icon={<PlayIcon />}
-              title={gt("Actions")}
-              description={gt("Dev server, typecheck…")}
+              title={gt`Actions`}
+              description={gt`Dev server, typecheck…`}
             >
               {SKELETON_LINES}
             </SettingsEmptyTile>
           </SettingsEmptyTiles>
         </SettingsEmptyState>
+        <ProjectActionsSettings />
       </SettingsPageContainer>
     );
   }
@@ -160,49 +190,61 @@ function ProjectChooser() {
     <SettingsPageContainer centered className="max-w-[648px] gap-4">
       <SettingsEmptyState
         icon={<FolderOpenIcon />}
-        title={gt("Choose a project")}
-        description={gt("Choose a project to manage its name, icon, checkouts and actions.")}
+        title={gt`Choose a project`}
+        description={gt`Choose a project to manage its name, icon, checkouts and actions.`}
       >
         <AddProjectButton />
       </SettingsEmptyState>
-      <SettingsSection title={gt("Your projects")}>
-        <div className="p-1">
+      <ImportProjectsSection />
+      <SettingsSection title={gt`Your projects`}>
+        <div className="divide-y divide-divider/60">
           {groups.map((group) => {
             const location =
               group.memberProjects.length === 1
                 ? group.memberProjects[0]?.workspaceRoot
-                : gt("{count, plural, one {{count} checkout} other {{count} checkouts}}", {
-                    count: group.memberProjects.length,
-                  });
+                : gt`${plural(
+                    { count: group.memberProjects.length },
+                    {
+                      one: part`${{ count: group.memberProjects.length }} checkout`,
+                      other: part`${{ count: group.memberProjects.length }} checkouts`,
+                    },
+                  )}`;
             return (
-              <Tooltip key={group.projectKey}>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      className="w-full justify-start"
-                      aria-label={gt("Open {project} settings", { project: group.displayName })}
-                      onClick={() => selectScope(selectProjectAxis(search, group.projectKey))}
+              <div key={group.projectKey} className="p-1">
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        className="w-full justify-start"
+                        aria-label={gt`Open ${{ project: group.displayName }} settings`}
+                        onClick={() => selectScope(selectProjectAxis(search, group.projectKey))}
+                      />
+                    }
+                  >
+                    <ProjectFavicon project={group} className="size-4 shrink-0" />
+                    <span className="min-w-0 truncate text-label">{group.displayName}</span>
+                    <span className="min-w-0 flex-1 truncate text-left text-meta text-dim-foreground">
+                      {location}
+                    </span>
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-dim-foreground"
                     />
-                  }
-                >
-                  <ProjectFavicon project={group} className="size-4 shrink-0" />
-                  <span className="min-w-0 truncate text-label">{group.displayName}</span>
-                  <span className="min-w-0 flex-1 truncate text-left text-meta text-dim-foreground">
-                    {location}
-                  </span>
-                </TooltipTrigger>
-                <TooltipPopup side="top">
-                  <span className="flex flex-col gap-0.5">
-                    <span>{group.displayName}</span>
-                    <span>{location}</span>
-                  </span>
-                </TooltipPopup>
-              </Tooltip>
+                  </TooltipTrigger>
+                  <TooltipPopup side="top">
+                    <span className="flex flex-col gap-0.5">
+                      <span>{group.displayName}</span>
+                      <span>{location}</span>
+                    </span>
+                  </TooltipPopup>
+                </Tooltip>
+              </div>
             );
           })}
         </div>
       </SettingsSection>
+      <ProjectActionsSettings />
     </SettingsPageContainer>
   );
 }

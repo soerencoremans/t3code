@@ -18,18 +18,20 @@ const COLLISION_PADDING = 5;
 
 const TooltipProvider = TooltipPrimitive.Provider;
 
+export type TooltipVariant = "default" | "popover" | "code" | "thread" | "path";
+
 type TooltipActionsRef = RefObject<TooltipPrimitive.Root.Actions | null>;
 
 // The compiler freezes context values; update hovered tooltips through calls instead of shared ref writes.
 function createTooltipHoverTracker(suppressHoverWhileScrolling: boolean) {
   let lastScrollAt = Number.NEGATIVE_INFINITY;
-  let hovered: { trigger: HTMLElement; actionsRef: TooltipActionsRef } | null = null;
+  let hovered: { trigger: HTMLElement; owner: object; close: () => void } | null = null;
   return {
-    hover(trigger: HTMLElement, actionsRef: TooltipActionsRef) {
-      hovered = { trigger, actionsRef };
+    hover(trigger: HTMLElement, owner: object, close: () => void) {
+      hovered = { trigger, owner, close };
     },
-    release(actionsRef: TooltipActionsRef) {
-      if (hovered?.actionsRef === actionsRef) hovered = null;
+    release(owner: object) {
+      if (hovered?.owner === owner) hovered = null;
     },
     suppressHover() {
       return suppressHoverWhileScrolling && Date.now() - lastScrollAt < 150;
@@ -43,24 +45,30 @@ function createTooltipHoverTracker(suppressHoverWhileScrolling: boolean) {
         return;
       }
       hovered = null;
-      // Base UI also cancels delayed hover opens through this action.
-      tooltip.actionsRef.current?.close();
+      tooltip.close();
     },
   };
 }
 
 type TooltipHoverTracker = ReturnType<typeof createTooltipHoverTracker>;
 const TooltipHoverContext = createContext<TooltipActionsRef | null>(null);
-const TooltipScrollContext = createContext<TooltipHoverTracker | null>(null);
+const TooltipScrollContext = createContext<{
+  tracker: TooltipHoverTracker;
+  holdPositionOnExit: boolean;
+} | null>(null);
 
 function TooltipScrollDismissArea({
+  holdPositionOnExit = false,
   onScrollCapture,
   suppressHoverWhileScrolling = false,
   ...props
-}: ComponentProps<"div"> & { suppressHoverWhileScrolling?: boolean }) {
+}: ComponentProps<"div"> & {
+  holdPositionOnExit?: boolean;
+  suppressHoverWhileScrolling?: boolean;
+}) {
   const [tracker] = useState(() => createTooltipHoverTracker(suppressHoverWhileScrolling));
   return (
-    <TooltipScrollContext value={tracker}>
+    <TooltipScrollContext value={{ tracker, holdPositionOnExit }}>
       <div
         {...props}
         onScrollCapture={(event) => {
@@ -73,7 +81,7 @@ function TooltipScrollDismissArea({
 }
 
 function Tooltip<Payload>(props: TooltipPrimitive.Root.Props<Payload>) {
-  const tracker = use(TooltipScrollContext);
+  const tracker = useTooltipScrollTracker();
   const localActionsRef = useRef<TooltipPrimitive.Root.Actions | null>(null);
   const actionsRef = props.actionsRef ?? localActionsRef;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this tooltip from the scroll tracker on unmount
@@ -102,7 +110,7 @@ function TooltipTrigger({ onFocus, ...props }: TooltipPrimitive.Trigger.Props) {
     onFocus?.(event);
     if (isReturningFocus(event.currentTarget.ownerDocument)) event.preventBaseUIHandler();
   };
-  const tracker = use(TooltipScrollContext);
+  const tracker = useTooltipScrollTracker();
   const actionsRef = use(TooltipHoverContext);
   if (!tracker || !actionsRef) {
     return (
@@ -116,17 +124,27 @@ function TooltipTrigger({ onFocus, ...props }: TooltipPrimitive.Trigger.Props) {
       onFocus={handleFocus}
       onMouseEnter={(event) => {
         props.onMouseEnter?.(event);
-        tracker.hover(event.currentTarget, actionsRef);
+        // Base UI also cancels delayed hover opens through this action.
+        tracker.hover(event.currentTarget, actionsRef, () => actionsRef.current?.close());
       }}
     />
   );
 }
 
-function TooltipPositioner(props: TooltipPrimitive.Positioner.Props) {
+function TooltipPositioner({
+  instantPosition = false,
+  ...props
+}: TooltipPrimitive.Positioner.Props & { instantPosition?: boolean }) {
   const titlebarHeight = useNativeTitlebarHeight();
+  const holdPositionOnExit = use(TooltipScrollContext)?.holdPositionOnExit;
   return (
     <TooltipPrimitive.Positioner
-      className="pointer-events-none z-[140] max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none motion-reduce:transition-none"
+      className={cn(
+        "pointer-events-none z-[140] max-w-(--available-width) transition-[top,left,right,bottom,transform] data-instant:transition-none motion-reduce:transition-none",
+        // Defer repositioning until the popup's fade finishes when its trigger scrolls away.
+        holdPositionOnExit && "data-closed:delay-(--default-transition-duration)",
+        instantPosition && "transition-none",
+      )}
       collisionPadding={{
         top: COLLISION_PADDING + titlebarHeight,
         right: COLLISION_PADDING,
@@ -139,6 +157,18 @@ function TooltipPositioner(props: TooltipPrimitive.Positioner.Props) {
   );
 }
 
+function TooltipPath({ children }: { children: string }) {
+  return (
+    <span dir="ltr" className="whitespace-pre-wrap">
+      {Array.from(children.matchAll(/[^\\/]*[\\/]+|[^\\/]+/gu), (segment) => (
+        <span key={segment.index} className="inline-block max-w-full align-top">
+          {segment[0]}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function TooltipPopup({
   className,
   align = "center",
@@ -146,6 +176,7 @@ function TooltipPopup({
   side = "top",
   variant = "default",
   anchor,
+  instantPosition = false,
   children,
   ...props
 }: TooltipPrimitive.Popup.Props & {
@@ -154,12 +185,20 @@ function TooltipPopup({
   sideOffset?: TooltipPrimitive.Positioner.Props["sideOffset"];
   /** `code` renders monospace content that breaks anywhere, for paths and commands.
    * A Kbd inside uses the tooltip's contextual keycap colors. */
-  variant?: "default" | "popover" | "code" | "thread";
+  variant?: TooltipVariant;
   anchor?: TooltipPrimitive.Positioner.Props["anchor"];
+  /** Move to a new anchor at once rather than sliding from the previous one. */
+  instantPosition?: boolean;
 }) {
   return (
     <TooltipPrimitive.Portal>
-      <TooltipPositioner align={align} anchor={anchor} side={side} sideOffset={sideOffset}>
+      <TooltipPositioner
+        align={align}
+        anchor={anchor}
+        side={side}
+        sideOffset={sideOffset}
+        instantPosition={instantPosition}
+      >
         <TooltipPrimitive.Popup
           className={cn(
             "kbd-in-popover relative flex origin-(--transform-origin) rounded-item font-normal text-popover-foreground text-xs transition-[scale,opacity] data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0 data-instant:duration-0 motion-reduce:transition-none",
@@ -168,9 +207,12 @@ function TooltipPopup({
             variant === "thread" && "rounded-card",
             // One wrap width for prose on a 16px line, so a one-line tooltip is a whole 26px;
             // code dumps get more room and break anywhere.
-            variant === "code"
-              ? "max-w-120 wrap-anywhere text-left font-mono text-caption leading-relaxed"
+            variant === "code" || variant === "path"
+              ? "wrap-anywhere text-left font-mono text-caption leading-relaxed"
               : "max-w-80 wrap-anywhere whitespace-normal leading-4",
+            variant === "code" && "max-w-120",
+            variant === "path" &&
+              "max-w-[min(30rem,var(--available-width))] data-open:pointer-events-auto",
             className,
           )}
           data-slot="tooltip-popup"
@@ -181,7 +223,11 @@ function TooltipPopup({
             className="min-w-0 px-2 py-1 in-data-[variant=thread]:p-3"
             data-slot="tooltip-viewport"
           >
-            {children}
+            {variant === "path" && typeof children === "string" ? (
+              <TooltipPath>{children}</TooltipPath>
+            ) : (
+              children
+            )}
           </div>
         </TooltipPrimitive.Popup>
       </TooltipPositioner>
@@ -189,4 +235,18 @@ function TooltipPopup({
   );
 }
 
-export { TooltipProvider, Tooltip, TooltipTrigger, TooltipPopup, TooltipScrollDismissArea };
+/** The enclosing TooltipScrollDismissArea's tracker, for triggers that bypass TooltipTrigger. */
+const useTooltipScrollTracker = () => use(TooltipScrollContext)?.tracker ?? null;
+/** Whether the enclosing TooltipScrollDismissArea keeps a closing tooltip where it opened. */
+const useTooltipHoldPositionOnExit = () => use(TooltipScrollContext)?.holdPositionOnExit ?? false;
+
+export {
+  TooltipProvider,
+  Tooltip,
+  TooltipTrigger,
+  TooltipPopup,
+  TooltipPath,
+  TooltipScrollDismissArea,
+  useTooltipHoldPositionOnExit,
+  useTooltipScrollTracker,
+};

@@ -3,6 +3,7 @@ import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/is
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
 import {
   issueAssigneeHeld,
+  issueAssigneeSearchView,
   issueAssigneesAfterPicks,
   issueLabelsAfterPicks,
   issuePicksAfterFailedWrite,
@@ -18,6 +19,7 @@ import type {
   IssueComment,
   IssueDetail,
   IssueEvent,
+  IssueEventReference,
   IssueLabelCandidate,
   IssueLinkedPullRequest,
   IssueListEntry,
@@ -32,26 +34,29 @@ import {
   MoreHorizontalIcon,
   TagIcon,
   UserPlusIcon,
-  UsersIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
+import { preloadPullRequestDetailPanel } from "~/components/chat/rightPanelSurfacePreload";
 import { m } from "~/i18n/messages";
 import { readLocalApi } from "~/localApi";
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
 import { useProjects } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
+import { useDebouncedValue } from "~/state/queries";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { LRUCache } from "~/lib/lruCache";
 import { cn } from "~/lib/utils";
 import { PULL_REQUEST_ROW_CLASS } from "../pullRequest/PullRequestListRow";
 import {
@@ -64,14 +69,17 @@ import {
   WorkItemCommentCard,
   WorkItemCommentIdentity,
 } from "../pullRequest/PullRequestSummaryTab";
+import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
 import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
 import { WorkItemDetailCrumbs } from "../pullRequest/PullRequestDetailCrumbs";
 import { PullRequestEditButton } from "../pullRequest/PullRequestEditButton";
+import { PullRequestMarkdownPanelContext } from "../pullRequest/PullRequestMarkdown";
 import { PullRequestMarkdownEditor } from "../pullRequest/PullRequestMarkdownEditor";
 import { PullRequestReviewEntry } from "../pullRequest/PullRequestQuietEntries";
 import { WorkItemTitleEditor } from "../pullRequest/PullRequestTitleEditor";
+import { WorkItemFacts } from "../workItem/WorkItemFacts";
 import { readableFailure } from "../pullRequest/pullRequestDetail.logic";
 import { pullRequestLabelColor } from "../pullRequest/pullRequestList.logic";
 import {
@@ -82,6 +90,7 @@ import {
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { IssueDetailGhost } from "./IssueDetailGhost";
 import { IssueThreadLinks } from "./IssueThreadLinks";
+import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { IssueGlyph, issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
@@ -126,12 +135,14 @@ function IssueLabelPicker({
   detail,
   allowed,
   disabledReason,
+  text,
 }: {
   environmentId: EnvironmentId;
   reference: IssueRef;
   detail: IssueDetail;
   allowed: boolean;
   disabledReason: string;
+  text?: string | undefined;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
@@ -144,7 +155,7 @@ function IssueLabelPicker({
   );
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const applied = new Set(detail.labels.map((label) => label.name));
-  const needle = query.toLowerCase();
+  const needle = query.trim().toLowerCase();
   const candidates = (candidatesQuery.data?.labels ?? []).filter(
     (label) =>
       needle.length === 0 ||
@@ -185,7 +196,8 @@ function IssueLabelPicker({
   return (
     <PullRequestCandidatePicker
       icon={<TagIcon className="size-3.5" />}
-      label={gt("Change labels")}
+      label={gt`Change labels`}
+      text={text}
       popupWidth="labels"
       allowed={allowed}
       disabledReason={disabledReason}
@@ -193,15 +205,15 @@ function IssueLabelPicker({
       onOpenChange={onOpenChange}
       query={query}
       onQueryChange={setQuery}
-      searchLabel={gt("Search labels")}
+      searchLabel={gt`Search labels`}
       isPending={candidatesQuery.isPending && candidatesQuery.data === null}
       error={candidatesQuery.data === null ? candidatesQuery.error : null}
       candidates={candidates}
-      emptyLabel={gt("This tracker has no labels.")}
-      noMatchLabel={gt("No label matches that.")}
-      errorLabel={gt("The labels could not be read.")}
+      emptyLabel={gt`This tracker has no labels.`}
+      noMatchLabel={gt`No label matches that.`}
+      errorLabel={gt`The labels could not be read.`}
       truncated={candidatesQuery.data?.truncated === true}
-      truncatedLabel={gt("More labels exist than are listed here.")}
+      truncatedLabel={gt`More labels exist than are listed here.`}
       candidateKey={(candidate) => candidate.name}
       onSelect={(candidate) =>
         setPicks({
@@ -229,7 +241,7 @@ function IssueLabelPicker({
             </span>
             {isSelected(draft, candidate.name, applied.has(candidate.name)) ? (
               <CheckIcon
-                aria-label={gt("Applied", { $context: "label is applied to the issue" })}
+                aria-label={gt({ context: "label is applied to the issue" })`Applied`}
                 className="size-3.5 shrink-0"
               />
             ) : null}
@@ -246,12 +258,14 @@ function IssueAssigneePicker({
   detail,
   allowed,
   disabledReason,
+  text,
 }: {
   environmentId: EnvironmentId;
   reference: IssueRef;
   detail: IssueDetail;
   allowed: boolean;
   disabledReason: string;
+  text?: string | undefined;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
@@ -262,14 +276,23 @@ function IssueAssigneePicker({
   const candidatesQuery = useEnvironmentQuery(
     open ? issueEnvironment.candidates({ environmentId, input: reference }) : null,
   );
-  const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
-  const needle = query.toLowerCase();
-  const candidates = (candidatesQuery.data?.assignees ?? []).filter(
-    (candidate) =>
-      needle.length === 0 ||
-      candidate.login.toLowerCase().includes(needle) ||
-      (candidate.name ?? "").toLowerCase().includes(needle),
+  const debouncedQuery = useDebouncedValue(query.trim(), 250);
+  const searchable = candidatesQuery.data?.assigneeSearch === true;
+  const hostQuery = searchable && debouncedQuery.length > 0 ? debouncedQuery : null;
+  const search = useEnvironmentQuery(
+    open && hostQuery !== null
+      ? issueEnvironment.candidates({ environmentId, input: { ...reference, query: hostQuery } })
+      : null,
   );
+  const view = issueAssigneeSearchView({
+    loaded: candidatesQuery.data?.assignees ?? [],
+    searchable,
+    query,
+    debouncedQuery,
+    search,
+  });
+  const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
+  const candidates = view.candidates;
   const onOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
@@ -304,7 +327,8 @@ function IssueAssigneePicker({
   return (
     <PullRequestCandidatePicker
       icon={<UserPlusIcon className="size-3.5" />}
-      label={gt("Change assignees")}
+      label={gt`Change assignees`}
+      text={text}
       popupWidth="reviewers"
       allowed={allowed}
       disabledReason={disabledReason}
@@ -312,15 +336,15 @@ function IssueAssigneePicker({
       onOpenChange={onOpenChange}
       query={query}
       onQueryChange={setQuery}
-      searchLabel={gt("Search people")}
-      isPending={candidatesQuery.isPending && candidatesQuery.data === null}
-      error={candidatesQuery.data === null ? candidatesQuery.error : null}
+      searchLabel={gt`Search people`}
+      isPending={(candidatesQuery.isPending && candidatesQuery.data === null) || view.pending}
+      error={candidatesQuery.data === null ? candidatesQuery.error : view.error}
       candidates={candidates}
-      emptyLabel={gt("Nobody can be assigned here.")}
-      noMatchLabel={gt("Nobody matches that.")}
-      errorLabel={gt("The people could not be read.")}
+      emptyLabel={gt`Nobody can be assigned here.`}
+      noMatchLabel={gt`Nobody matches that.`}
+      errorLabel={gt`The people could not be read.`}
       truncated={candidatesQuery.data?.truncated === true}
-      truncatedLabel={gt("More people exist than are listed here.")}
+      truncatedLabel={gt`More people exist than are listed here.`}
       candidateKey={(candidate) => candidate.id}
       onSelect={(candidate) =>
         setPicks({
@@ -339,7 +363,7 @@ function IssueAssigneePicker({
           <PullRequestActorLabel actor={candidate} tooltip={false} className="min-w-0 flex-1" />
           {isSelected(draft, candidate.id, issueAssigneeHeld(detail, candidate)) ? (
             <CheckIcon
-              aria-label={gt("Assigned", { $context: "person is assigned to the issue" })}
+              aria-label={gt({ context: "person is assigned to the issue" })`Assigned`}
               className="size-3.5 shrink-0"
             />
           ) : null}
@@ -387,7 +411,13 @@ function LinkedPullRequestRow({
     PAGE_ROW_PRESS_CLASS,
   );
   return onSelect ? (
-    <button type="button" className={className} onClick={onSelect}>
+    <button
+      type="button"
+      className={className}
+      onPointerEnter={preloadPullRequestDetailPanel}
+      onFocus={preloadPullRequestDetailPanel}
+      onClick={onSelect}
+    >
       {body}
     </button>
   ) : (
@@ -397,6 +427,41 @@ function LinkedPullRequestRow({
   );
 }
 
+/** The sentence for an event, its source shown as a link where the tracker named one. */
+function IssueEventText({
+  event,
+  sentence,
+  onOpen,
+}: {
+  event: IssueEvent;
+  sentence: string;
+  /** Opens the source beside this issue, and says whether it did; if not, the link goes to the host. */
+  onOpen: (source: IssueEventReference) => boolean;
+}) {
+  const source = event.reference;
+  const at = event.detail === null ? -1 : sentence.indexOf(event.detail);
+  if (source === undefined || event.detail === null || at < 0) return <span>{sentence}</span>;
+  return (
+    <span>
+      {sentence.slice(0, at)}
+      <InlineButton
+        tone="muted"
+        render={<a href={source.url} target="_blank" rel="noopener noreferrer" />}
+        onPointerEnter={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
+        onFocus={source.kind === "pull-request" ? preloadPullRequestDetailPanel : undefined}
+        onClick={(click) => {
+          if (!click.metaKey && !click.ctrlKey && onOpen(source)) click.preventDefault();
+        }}
+      >
+        {event.detail}
+      </InlineButton>
+      {sentence.slice(at + event.detail.length)}
+    </span>
+  );
+}
+
+const issueScrollPositions = new LRUCache<number>(128, 64 * 1024);
+
 export function IssueDetailPanel({
   environmentId,
   reference,
@@ -405,6 +470,7 @@ export function IssueDetailPanel({
   onBack,
   backLabel,
   onSelectPullRequest,
+  onSelectIssue,
 }: {
   environmentId: EnvironmentId;
   reference: IssueRef;
@@ -417,6 +483,8 @@ export function IssueDetailPanel({
   backLabel?: string | undefined;
   /** Opens a linked change request beside this one; absent, the link goes to the host. */
   onSelectPullRequest?: ((reference: PullRequestRef) => void) | undefined;
+  /** Opens a referenced issue beside this one; absent, the link goes to the host. */
+  onSelectIssue?: ((reference: IssueRef & { readonly url: string }) => void) | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -439,13 +507,42 @@ export function IssueDetailPanel({
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [changingState, setChangingState] = useState(false);
+  const listPanelRef = useContext(PullRequestMarkdownPanelContext);
+  const panelRef = threadRef ?? listPanelRef;
+  const scrollKey =
+    detail === null
+      ? null
+      : JSON.stringify([
+          panelRef.environmentId,
+          panelRef.threadId,
+          environmentId,
+          reference.projectId,
+          detail.url,
+        ]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const restoringScroll = useRef(false);
+  // Returns focus to Edit title once a saved title closes the editor.
+  const closeTitleEditorRef = useRef<(() => void) | null>(null);
+  const titleSaveFocusRef = useRef<Element | null>(null);
+  const editDescriptionButtonRef = useRef<HTMLButtonElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the issue scroller before paint, including when detail loads after a remount
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (scrollKey === null || scroller === null) return;
+    const scrollTop = issueScrollPositions.get(scrollKey) ?? 0;
+    if (scrollTop === 0) return;
+    restoringScroll.current = true;
+    return holdScrollTop(scroller, scrollTop, () => {
+      restoringScroll.current = false;
+    });
+  }, [scrollKey]);
 
   if (detail === null) {
     if (detailQuery.error !== null && !detailQuery.isPending) {
       return (
         <PullRequestsUnavailableState
           icon={IssueGlyph.issue}
-          title={gt("Could not load this issue")}
+          title={gt`Could not load this issue`}
           error={detailQuery.error}
           onRetry={detailQuery.refresh}
         />
@@ -471,11 +568,32 @@ export function IssueDetailPanel({
   const currentState = issueStatePresentation(detail.state);
   const sourceControl = sourceControlClients.find(detail.tracker);
   const profileUrl = (actor: { readonly login: string } | null) =>
-    actor && sourceControl ? sourceControl.authorProfileUrl(actor.login, detail.url) : null;
-  const openOnHostText = gt("Open {issue} on {provider}", {
-    issue: detail.displayKey,
-    provider: tracker.providerName,
-  });
+    actor && sourceControl ? sourceControl.authorProfileUrl(actor, detail.url) : null;
+  const openOnHostText = gt`Open ${{ issue: detail.displayKey }} on ${{ provider: tracker.providerName }}`;
+
+  const host = reference.host === undefined ? {} : { host: reference.host };
+  const openEventSource = (source: IssueEventReference) => {
+    if (source.kind === "pull-request") {
+      if (!onSelectPullRequest) return false;
+      onSelectPullRequest({
+        projectId: reference.projectId,
+        ...host,
+        repository: source.repository,
+        number: source.number,
+      });
+      return true;
+    }
+    if (!onSelectIssue) return false;
+    onSelectIssue({
+      projectId: reference.projectId,
+      tracker: reference.tracker,
+      ...host,
+      scope: source.repository,
+      key: String(source.number),
+      url: source.url,
+    });
+    return true;
+  };
 
   const loadOlder = async () => {
     const failure = await pager.loadOlder(registry, (cursor) =>
@@ -484,6 +602,11 @@ export function IssueDetailPanel({
     if (failure) {
       toastManager.add({ type: "error", title: m(msg("Older comments could not be read")) });
     }
+  };
+
+  const cancelDescriptionEdit = () => {
+    flushSync(() => setEditingBody(false));
+    editDescriptionButtonRef.current?.focus({ preventScroll: true });
   };
 
   const save = async (patch: { title?: string; body?: string }) => {
@@ -502,7 +625,13 @@ export function IssueDetailPanel({
       return;
     }
     refreshIssueLists(environmentId);
-    if (patch.title !== undefined) setTitleDraft(null);
+    // The disabled input drops focus to body while saving; don't steal it if the user moved on.
+    const active = document.activeElement;
+    const focusHeld = active === document.body || active === titleSaveFocusRef.current;
+    if (patch.title !== undefined) {
+      if (focusHeld && closeTitleEditorRef.current) closeTitleEditorRef.current();
+      else setTitleDraft(null);
+    }
     if (patch.body !== undefined) setEditingBody(false);
   };
 
@@ -546,7 +675,7 @@ export function IssueDetailPanel({
         <span className="@max-sm/pr-header:sr-only">{currentState.label}</span>
       </Badge>
     );
-  const actionsLabel = gt("Actions");
+  const actionsLabel = gt`Actions`;
   // Moving the issue lives in the actions menu, where a pull request's close and reopen do.
   const actionsMenu = (
     <Menu>
@@ -570,9 +699,13 @@ export function IssueDetailPanel({
         <MenuItem
           disabled={detailQuery.isPending}
           onClick={() =>
-            void pager.refresh(registry, () =>
-              executeAtomQuery(registry, detailAtom, { refresh: true, reportFailure: false }),
-            )
+            void pager.refresh(registry, () => {
+              issueEnvironment.oweDetailRefresh(registry, detailAtom);
+              return executeAtomQuery(registry, detailAtom, {
+                refresh: true,
+                reportFailure: false,
+              });
+            })
           }
         >
           <RefreshIcon size="sm" refreshing={detailQuery.isPending} />
@@ -611,6 +744,7 @@ export function IssueDetailPanel({
     >
       <div className="@container/pr-header grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2">
         <WorkItemDetailCrumbs
+          threadRef={threadRef}
           subject={{
             url: detail.url,
             scope: detail.scope,
@@ -626,8 +760,8 @@ export function IssueDetailPanel({
             ? {
                 back: {
                   onBack,
-                  label: backLabel ?? gt("Back to issues"),
-                  tooltip: backLabel ?? gt("Back to issues"),
+                  label: backLabel ?? gt`Back to issues`,
+                  tooltip: backLabel ?? gt`Back to issues`,
                 },
               }
             : {})}
@@ -649,15 +783,21 @@ export function IssueDetailPanel({
             draft={titleDraft}
             onDraftChange={setTitleDraft}
             saving={saving}
-            label={gt("Issue title")}
-            onSave={(next) => {
+            label={gt`Issue title`}
+            onSave={(next, closeTitleEditor) => {
               const title = next.trim();
+              closeTitleEditorRef.current = closeTitleEditor;
+              titleSaveFocusRef.current = document.activeElement;
               if (title.length > 0 && title !== detail.title) void save({ title });
-              else setTitleDraft(null);
+              else closeTitleEditor();
             }}
           />
           <div className="flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-muted-foreground">
-            <PullRequestActorLabel actor={detail.author} profileUrl={profileUrl(detail.author)} />
+            <PullRequestActorLabel
+              actor={detail.author}
+              profileUrl={profileUrl(detail.author)}
+              threadRef={threadRef}
+            />
             <span className="shrink-0">
               <T>
                 opened <Var>{formatRelativeTimeLabel(detail.createdAt, undefined, messages)}</Var>
@@ -680,6 +820,16 @@ export function IssueDetailPanel({
       </div>
 
       <div
+        ref={scrollRef}
+        onScroll={(event) => {
+          if (scrollKey !== null && !restoringScroll.current) {
+            issueScrollPositions.set(
+              scrollKey,
+              event.currentTarget.scrollTop,
+              8 + scrollKey.length * 2,
+            );
+          }
+        }}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto",
           // Room for the floating comment button, so the last comment can scroll clear of it.
@@ -690,13 +840,40 @@ export function IssueDetailPanel({
         {detailQuery.error !== null && !detailQuery.isPending ? (
           <div className="px-4 pb-2">
             <Alert variant="error">
-              <AlertTitle>{gt("Could not refresh this issue")}</AlertTitle>
+              <AlertTitle>{gt`Could not refresh this issue`}</AlertTitle>
               <AlertDescription>{detailQuery.error}</AlertDescription>
             </Alert>
           </div>
         ) : null}
 
-        <PullRequestSection key={`description:${detail.url}`} title={gt("Description")} keepMounted>
+        <div className="px-4">
+          <WorkflowRunsAbout
+            environmentId={environmentId}
+            item={{
+              subject: detail.url,
+              issue: { ...reference, host: reference.host ?? detail.host },
+            }}
+          />
+        </div>
+
+        <PullRequestSection
+          key={`description:${detail.url}`}
+          openKey={`${scrollKey}:description`}
+          title={gt`Description`}
+          keepMounted
+          // With none yet, the description's reaction control waits in its heading instead of
+          // taking a row of its own; the first reaction moves it under the text with its chips.
+          actions={
+            detail.reactions !== undefined && detail.reactions.length === 0 && canReact ? (
+              <IssueReactionBar
+                reactions={detail.reactions}
+                canReact={canReact}
+                environmentId={environmentId}
+                reference={reference}
+              />
+            ) : undefined
+          }
+        >
           <div className="group">
             {editingBody ? (
               <PullRequestMarkdownEditor
@@ -704,12 +881,12 @@ export function IssueDetailPanel({
                 cwd={cwd}
                 environmentId={environmentId}
                 threadRef={threadRef}
-                label={gt("Description")}
+                label={gt`Description`}
                 completionScope={null}
                 saving={saving}
                 allowEmpty
                 onSave={(next) => void save({ body: next })}
-                onCancel={() => setEditingBody(false)}
+                onCancel={cancelDescriptionEdit}
               />
             ) : (
               <div className="flex items-start gap-1">
@@ -718,7 +895,7 @@ export function IssueDetailPanel({
                   variant="description"
                   className="min-w-0 flex-1"
                   text={
-                    detail.body.trim().length > 0 ? detail.body : gt("_No description provided._")
+                    detail.body.trim().length > 0 ? detail.body : gt`_No description provided._`
                   }
                   cwd={cwd}
                   environmentId={environmentId}
@@ -726,14 +903,15 @@ export function IssueDetailPanel({
                 />
                 {canEdit ? (
                   <PullRequestEditButton
-                    aria-label={gt("Edit description")}
+                    ref={editDescriptionButtonRef}
+                    aria-label={gt`Edit description`}
                     onClick={() => setEditingBody(true)}
                   />
                 ) : null}
               </div>
             )}
           </div>
-          {detail.reactions !== undefined ? (
+          {detail.reactions !== undefined && detail.reactions.length > 0 ? (
             <div className="mt-2 flex">
               <IssueReactionBar
                 reactions={detail.reactions}
@@ -743,71 +921,75 @@ export function IssueDetailPanel({
               />
             </div>
           ) : null}
-          {/* Labels and assignees ride under the description, as a pull request's labels do. */}
-          <div className="mt-3 flex min-w-0 flex-wrap items-center gap-1 text-meta">
-            <TagIcon aria-label={gt("Labels")} className="mr-0.5 size-3.5 text-muted-foreground" />
-            {detail.labels.length === 0 && !detail.capabilities.labels ? (
-              <span className="text-muted-foreground">
-                <T context="no labels">None</T>
-              </span>
-            ) : null}
-            {detail.labels.map((label) => (
-              <PullRequestLabelChip
-                key={label.name}
-                label={label}
-                size="default"
-                className="max-w-48"
-                focusable
-              />
-            ))}
-            {detail.capabilities.labels ? (
-              <IssueLabelPicker
-                environmentId={environmentId}
-                reference={reference}
-                detail={detail}
-                allowed={canLabel}
-                disabledReason={
-                  blocked ?? gt("Changing labels needs triage access on this tracker.")
-                }
-              />
-            ) : null}
-          </div>
-          <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5 text-meta">
-            <UsersIcon
-              aria-label={gt("Assignees")}
-              className="mr-0.5 size-3.5 text-muted-foreground"
-            />
-            {detail.assignees.length === 0 ? (
-              <span className="text-muted-foreground">
-                <T context="no assignees">None</T>
-              </span>
-            ) : (
-              detail.assignees.map((actor) => (
-                <PullRequestActorLabel
-                  key={actor.login}
-                  actor={actor}
-                  profileUrl={profileUrl(actor)}
-                />
-              ))
-            )}
-            {detail.capabilities.assignees ? (
-              <IssueAssigneePicker
-                environmentId={environmentId}
-                reference={reference}
-                detail={detail}
-                allowed={canAssign}
-                disabledReason={
-                  blocked ?? gt("Changing assignees needs triage access on this tracker.")
-                }
-              />
-            ) : null}
-          </div>
+          <WorkItemFacts
+            facts={[
+              detail.labels.length > 0 || detail.capabilities.labels
+                ? {
+                    name: gt`Labels`,
+                    values: detail.labels.map((label) => ({
+                      key: label.name,
+                      node: (
+                        <PullRequestLabelChip
+                          label={label}
+                          size="default"
+                          className="max-w-48"
+                          focusable
+                        />
+                      ),
+                    })),
+                    control: canLabel ? (
+                      <IssueLabelPicker
+                        environmentId={environmentId}
+                        reference={reference}
+                        detail={detail}
+                        allowed={canLabel}
+                        disabledReason={
+                          blocked ?? gt`Changing labels needs triage access on this tracker.`
+                        }
+                        text={detail.labels.length === 0 ? gt`Add labels` : undefined}
+                      />
+                    ) : undefined,
+                    emptyText: <T>No labels</T>,
+                  }
+                : null,
+              detail.assignees.length > 0 || detail.capabilities.assignees
+                ? {
+                    name: gt`Assignees`,
+                    people: true,
+                    values: detail.assignees.map((actor) => ({
+                      key: actor.login,
+                      node: (
+                        <PullRequestActorLabel
+                          actor={actor}
+                          profileUrl={profileUrl(actor)}
+                          threadRef={threadRef}
+                        />
+                      ),
+                    })),
+                    control: canAssign ? (
+                      <IssueAssigneePicker
+                        environmentId={environmentId}
+                        reference={reference}
+                        detail={detail}
+                        allowed={canAssign}
+                        disabledReason={
+                          blocked ?? gt`Changing assignees needs triage access on this tracker.`
+                        }
+                        text={detail.assignees.length === 0 ? gt`Add assignees` : undefined}
+                      />
+                    ) : undefined,
+                    emptyText: <T>No one assigned</T>,
+                  }
+                : null,
+            ]}
+          />
         </PullRequestSection>
 
         {detail.linkedPullRequests.length > 0 ? (
           <PullRequestSection
             key={`linked:${detail.url}`}
-            title={gt("Linked pull requests")}
+            openKey={`${scrollKey}:linked`}
+            title={gt`Linked pull requests`}
             count={detail.linkedPullRequests.length}
           >
             <div className="-mx-3 flex flex-col">
@@ -835,7 +1017,8 @@ export function IssueDetailPanel({
 
         <PullRequestSection
           key={`activity:${detail.url}`}
-          title={gt("Activity")}
+          openKey={`${scrollKey}:activity`}
+          title={gt`Activity`}
           {...(detail.commentCount > 0 ? { count: detail.commentCount } : {})}
         >
           <div className="flex flex-col gap-3">
@@ -850,7 +1033,11 @@ export function IssueDetailPanel({
                 {loadingOlder ? <T>Loading…</T> : <T>Load older comments</T>}
               </Button>
             ) : null}
-            {timeline.length === 0 ? (
+            {detail.commentsUnavailable ? (
+              <p className="py-2 text-body text-muted-foreground">
+                <T>Comments could not be loaded.</T>
+              </p>
+            ) : timeline.length === 0 ? (
               <p className="py-2 text-meta text-muted-foreground">
                 <T>Nothing has happened here yet.</T>
               </p>
@@ -865,7 +1052,15 @@ export function IssueDetailPanel({
                       profileUrl={profileUrl(item.comment.author)}
                       createdAt={item.comment.createdAt}
                       url={item.comment.url}
+                      threadRef={threadRef}
                     />
+                  }
+                  actions={
+                    item.comment.internal ? (
+                      <Badge size="sm" variant="warning">
+                        {gt`Internal note`}
+                      </Badge>
+                    ) : undefined
                   }
                   reactions={
                     item.comment.reactions !== undefined ? (
@@ -881,6 +1076,7 @@ export function IssueDetailPanel({
                 >
                   <PullRequestCommentBody
                     className="mt-2 px-3"
+                    expandedKey={`${scrollKey}:${item.comment.id}`}
                     text={item.comment.body}
                     cwd={cwd}
                     environmentId={environmentId}
@@ -895,7 +1091,13 @@ export function IssueDetailPanel({
                     createdAt={item.event.createdAt}
                     url={null}
                     outcome={null}
-                    stateLabel={issueEventSentence(item.event, messages)}
+                    stateLabel={
+                      <IssueEventText
+                        event={item.event}
+                        sentence={issueEventSentence(item.event, messages)}
+                        onOpen={openEventSource}
+                      />
+                    }
                     preview={null}
                     icon={<IssueGlyph.issue aria-hidden className="size-3.5 text-dim-foreground" />}
                   >
@@ -913,7 +1115,9 @@ export function IssueDetailPanel({
           <IssueCommentComposer
             environmentId={environmentId}
             reference={reference}
-            blocked={canComment ? null : (blocked ?? gt("You cannot comment here."))}
+            issueUrl={detail.url}
+            blocked={canComment ? null : (blocked ?? gt`You cannot comment here.`)}
+            audiences={detail.commentAudiences === true}
           />
         </div>
       ) : null}

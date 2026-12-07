@@ -57,7 +57,7 @@ interface ProbeCall {
   readonly settings: ClaudeSettings;
   readonly environment: NodeJS.ProcessEnv | undefined;
   readonly cwd: string | undefined;
-  readonly includeUsage: boolean | undefined;
+  readonly includeUsage: boolean | "usageOnly" | undefined;
   readonly homePath: string;
   readonly credentialsText: string;
   readonly credentialsMode: number;

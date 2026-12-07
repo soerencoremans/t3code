@@ -66,10 +66,8 @@ export function RememberClaudeAccountDialog(props: {
     >
       <WizardPopup>
         <WizardHeader
-          title={gt("Remember this Claude account")}
-          description={gt("Logged in as {email}. Give it a name to switch back to it later.", {
-            email: props.email,
-          })}
+          title={gt`Remember this Claude account`}
+          description={gt`Logged in as ${{ email: props.email }}. Give it a name to switch back to it later.`}
         />
         <WizardPanel>
           <form
@@ -80,14 +78,14 @@ export function RememberClaudeAccountDialog(props: {
             }}
           >
             <SettingsRow
-              title={gt("Account name")}
+              title={gt`Account name`}
               control={
                 <Input
-                  aria-label={gt("Account name")}
+                  aria-label={gt`Account name`}
                   value={name}
                   disabled={pending}
                   onChange={(event) => setName(event.target.value)}
-                  placeholder={gt("e.g. Work or Private")}
+                  placeholder={gt`e.g. Work or Private`}
                 />
               }
             />

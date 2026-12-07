@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -36,7 +37,7 @@ const SHORT_LABEL: Partial<Record<ServerProviderUsageWindow["kind"], string>> = 
 
 function UsageBar({ percent, tone }: { readonly percent: number; readonly tone: UsageTone }) {
   return (
-    <span className="inline-block h-1 w-11 shrink-0 overflow-hidden rounded-full bg-muted">
+    <span className="inline-block h-1 w-11 shrink-0 overflow-hidden rounded-full surface-well">
       <span
         className={cn("block h-full rounded-full", TONE_FILL[tone])}
         style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
@@ -64,7 +65,7 @@ function LimitWindowItem({ window }: { readonly window: ServerProviderUsageWindo
           <Button
             variant="ghost-muted"
             size="micro"
-            aria-label={`${gt("{label} limit {percent}% used", { label: window.label, percent })}${resetsIn ? `, ${resetsIn}` : ""}`}
+            aria-label={`${gt`${{ label: window.label }} limit ${{ percent }}% used`}${resetsIn ? `, ${resetsIn}` : ""}`}
           />
         }
       >
@@ -107,6 +108,7 @@ export function ComposerUsageStrip({
   readonly usageLimits: ServerProviderUsageLimits | undefined;
 }) {
   const gt = useGT();
+  const formattingLocale = useFormattingLocale();
   const windows = stripWindows(usageLimits);
   const contextPercent = contextWindow?.usedPercentage ?? null;
   if (contextPercent === null && windows.length === 0) return null;
@@ -115,18 +117,15 @@ export function ComposerUsageStrip({
       {contextWindow !== null && contextPercent !== null ? (
         <span
           className="flex items-center gap-1.5 px-1.5"
-          aria-label={gt("Context window {used} of {max} tokens", {
-            used: formatContextWindowTokens(contextWindow.usedTokens),
-            max: formatContextWindowTokens(contextWindow.maxTokens ?? null),
-          })}
+          aria-label={gt`Context window ${{ used: formatContextWindowTokens(contextWindow.usedTokens, formattingLocale) }} of ${{ max: formatContextWindowTokens(contextWindow.maxTokens ?? null, formattingLocale) }} tokens`}
         >
           <UsageBar percent={contextPercent} tone={contextTone(contextPercent)} />
           <span>
             <span className={TONE_TEXT[contextTone(contextPercent)]}>
-              {formatContextWindowTokens(contextWindow.usedTokens)}
+              {formatContextWindowTokens(contextWindow.usedTokens, formattingLocale)}
             </span>
             {" / "}
-            {formatContextWindowTokens(contextWindow.maxTokens ?? null)}
+            {formatContextWindowTokens(contextWindow.maxTokens ?? null, formattingLocale)}
           </span>
         </span>
       ) : null}
